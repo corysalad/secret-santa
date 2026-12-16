@@ -247,9 +247,10 @@ export function solveSecretSanta(participants, rng = Math.random) {
  * @param {Array<{id: number|string, assigned_to_id: number|string|null, excluded_ids?: Array<number|string>, partner_id?: number|string|null}>} participants
  * @throws {Error} if any invariant is violated
  */
-export function verifyDrawIntegrity(participants) {
-  if (!Array.isArray(participants) || participants.length < 3) {
-    throw new Error('Draw verification failed: need at least 3 participants.');
+export function verifyDrawIntegrity(participants, minParticipants = 3) {
+  const required = Math.max(3, Number.isInteger(minParticipants) ? minParticipants : 3);
+  if (!Array.isArray(participants) || participants.length < required) {
+    throw new Error(`Draw verification failed: need at least ${required} participants.`);
   }
 
   const excluded = buildExclusions(participants);

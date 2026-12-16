@@ -8,36 +8,72 @@ import { verifyDrawIntegrity } from './solver.js';
 const SCHEMA_PATH = fileURLToPath(new URL('../schema.sql', import.meta.url));
 const SCHEMA_SQL = fs.readFileSync(SCHEMA_PATH, 'utf8');
 
-function ensureMigrations(sqlite) {
-  const cols = sqlite.prepare('PRAGMA table_info(participants)').all();
-  const colNames = new Set(cols.map((c) => c.name));
-  if (!colNames.has('is_admin')) {
-    sqlite.exec('ALTER TABLE participants ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;');
-    sqlite.exec(`
-      UPDATE participants
-      SET is_admin = 1
-      WHERE id IN (
-        SELECT MIN(id) FROM participants GROUP BY room_code
-      );
-    `);
-  }
-  if (!colNames.has('reset_token_hash')) {
-    sqlite.exec('ALTER TABLE participants ADD COLUMN reset_token_hash TEXT;');
-  }
-  if (!colNames.has('reset_expires_at')) {
-    sqlite.exec('ALTER TABLE participants ADD COLUMN reset_expires_at TEXT;');
-  }
-  if (!colNames.has('wishlist_nudged_at')) {
-    sqlite.exec('ALTER TABLE participants ADD COLUMN wishlist_nudged_at TEXT;');
-  }
+const MIGRATIONS = [
+  {
+    version: 1,
+    up(sqlite) {
+      const cols = sqlite.prepare('PRAGMA table_info(participants)').all();
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has('is_admin')) {
+        sqlite.exec('ALTER TABLE participants ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;');
+        sqlite.exec(`
+          UPDATE participants
+          SET is_admin = 1
+          WHERE id IN (
+            SELECT MIN(id) FROM participants GROUP BY room_code
+          );
+        `);
+      }
+      if (!colNames.has('reset_token_hash')) {
+        sqlite.exec('ALTER TABLE participants ADD COLUMN reset_token_hash TEXT;');
+      }
+      if (!colNames.has('reset_expires_at')) {
+        sqlite.exec('ALTER TABLE participants ADD COLUMN reset_expires_at TEXT;');
+      }
+      if (!colNames.has('wishlist_nudged_at')) {
+        sqlite.exec('ALTER TABLE participants ADD COLUMN wishlist_nudged_at TEXT;');
+      }
 
-  // Migrate any legacy partner_id links into the mutual exclusions table
-  sqlite.exec(`
-    INSERT OR IGNORE INTO exclusions (room_code, participant_id, excluded_id)
-    SELECT room_code, id, partner_id FROM participants WHERE partner_id IS NOT NULL;
-    INSERT OR IGNORE INTO exclusions (room_code, participant_id, excluded_id)
-    SELECT room_code, partner_id, id FROM participants WHERE partner_id IS NOT NULL;
-  `);
+      // Migrate any legacy partner_id links into the exclusions table
+      sqlite.exec(`
+        INSERT OR IGNORE INTO exclusions (room_code, participant_id, excluded_id)
+        SELECT room_code, id, partner_id FROM participants WHERE partner_id IS NOT NULL;
+        INSERT OR IGNORE INTO exclusions (room_code, participant_id, excluded_id)
+        SELECT room_code, partner_id, id FROM participants WHERE partner_id IS NOT NULL;
+      `);
+    }
+  },
+  {
+    version: 2,
+    up(sqlite) {
+      const roomCols = new Set(
+        sqlite.prepare('PRAGMA table_info(rooms)').all().map((c) => c.name)
+      );
+      if (!roomCols.has('min_participants')) {
+        sqlite.exec('ALTER TABLE rooms ADD COLUMN min_participants INTEGER NOT NULL DEFAULT 3;');
+      }
+      if (!roomCols.has('max_exclusions')) {
+        sqlite.exec('ALTER TABLE rooms ADD COLUMN max_exclusions INTEGER NOT NULL DEFAULT 3;');
+      }
+    }
+  }
+];
+
+function runMigrations(sqlite) {
+  let currentVersion = Number(sqlite.prepare('PRAGMA user_version').get().user_version || 0);
+  for (const migration of MIGRATIONS) {
+    if (migration.version <= currentVersion) continue;
+    sqlite.exec('BEGIN IMMEDIATE');
+    try {
+      migration.up(sqlite);
+      sqlite.exec(`PRAGMA user_version = ${migration.version};`);
+      sqlite.exec('COMMIT');
+      currentVersion = migration.version;
+    } catch (err) {
+      sqlite.exec('ROLLBACK');
+      throw err;
+    }
+  }
 }
 
 export function createDatabase(dbPath = path.resolve('santa.db')) {
@@ -53,13 +89,20 @@ export function createDatabase(dbPath = path.resolve('santa.db')) {
     sqlite.exec('PRAGMA busy_timeout = 5000;');
   }
   sqlite.exec(SCHEMA_SQL);
-  ensureMigrations(sqlite);
+  runMigrations(sqlite);
 
   const stmts = {
     getSetting: sqlite.prepare('SELECT value FROM settings WHERE key = ?'),
     setSetting: sqlite.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)'),
-    insertRoom: sqlite.prepare('INSERT INTO rooms (code, name, budget) VALUES (?, ?, ?)'),
-    getRoom: sqlite.prepare('SELECT code, name, budget, status, created_at, drawn_at FROM rooms WHERE code = ?'),
+    insertRoom: sqlite.prepare(
+      'INSERT INTO rooms (code, name, budget, min_participants, max_exclusions) VALUES (?, ?, ?, ?, ?)'
+    ),
+    getRoom: sqlite.prepare(
+      'SELECT code, name, budget, min_participants, max_exclusions, status, created_at, drawn_at FROM rooms WHERE code = ?'
+    ),
+    updateRoomSettings: sqlite.prepare(
+      "UPDATE rooms SET min_participants = ?, max_exclusions = ? WHERE code = ? AND status = 'open'"
+    ),
     getRoomCode: sqlite.prepare('SELECT code FROM rooms WHERE code = ?'),
     getRoomStatus: sqlite.prepare('SELECT status FROM rooms WHERE code = ?'),
     countParticipantsInRoom: sqlite.prepare(
@@ -147,12 +190,22 @@ export function createDatabase(dbPath = path.resolve('santa.db')) {
       return value;
     },
 
+    getSchemaVersion() {
+      return Number(sqlite.prepare('PRAGMA user_version').get().user_version || 0);
+    },
+
     roomExists(code) {
       return Boolean(stmts.getRoomCode.get(code));
     },
 
-    createRoom({ code, name, budget }) {
-      stmts.insertRoom.run(code, name, budget);
+    createRoom({ code, name, budget, minParticipants = 3, maxExclusions = 3 }) {
+      stmts.insertRoom.run(code, name, budget, minParticipants, maxExclusions);
+      return stmts.getRoom.get(code) ?? null;
+    },
+
+    updateRoomSettings(code, { minParticipants, maxExclusions }) {
+      const info = stmts.updateRoomSettings.run(minParticipants, maxExclusions, code);
+      if (Number(info.changes) === 0) return null;
       return stmts.getRoom.get(code) ?? null;
     },
 
@@ -264,7 +317,7 @@ export function createDatabase(dbPath = path.resolve('santa.db')) {
       return this.getParticipantExclusions(roomCode, participantId);
     },
 
-    saveDraw(roomCode, assignment) {
+    saveDraw(roomCode, assignment, minParticipants = 3) {
       sqlite.exec('BEGIN IMMEDIATE');
       try {
         const current = stmts.getRoomStatus.get(roomCode);
@@ -296,7 +349,8 @@ export function createDatabase(dbPath = path.resolve('santa.db')) {
             id: r.id,
             assigned_to_id: r.assigned_to_id,
             excluded_ids: exByParticipant.get(r.id) || []
-          }))
+          })),
+          minParticipants
         );
 
         stmts.markRoomDrawn.run(roomCode);

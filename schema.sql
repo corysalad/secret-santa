@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS rooms (
   code TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   budget TEXT DEFAULT '',
+  min_participants INTEGER NOT NULL DEFAULT 3,
+  max_exclusions INTEGER NOT NULL DEFAULT 3,
   status TEXT NOT NULL DEFAULT 'open', -- 'open' | 'drawn'
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   drawn_at TEXT

@@ -21,7 +21,8 @@ Copy `.env.example` to `.env` for local runs (`.env` is gitignored):
 
 - `SITE_NAME`, `REVEAL_KICKER`, etc.: optional text overrides (listed in `DEFAULT_TEXT` in `src/config.js`).
 - `DISABLE_NEW_ROOMS=true`: block creating additional rooms once yours is created.
-- `MAX_EXCLUSIONS=3`: max 1-way exclusions per participant.
+- `DEFAULT_MAX_EXCLUSIONS=3`: default max 1-way exclusions per participant for new rooms (editable per-room).
+- `DEFAULT_MIN_PARTICIPANTS=3`: default minimum participants required before drawing for new rooms (hard floor `3`, editable per-room).
 - `PORT` (default `8787`), `DB_PATH` (default `./santa.db`, `/data/santa.db` in Docker), `SESSION_SECRET` (optional; auto-generated and persisted in SQLite).
 - Docker/Unraid Compose: `REGISTRY`, `IMAGE_TAG`, `DATA_DIR`, `PUID` (default `99`), `PGID` (default `100`), `TUNNEL_TOKEN`.
 

@@ -10,7 +10,8 @@ const state = {
   selectedSignupChar: null,
   selectedLoginParticipantId: null,
   inspectedParticipantId: null,
-  pendingReset: null // { token, participant }
+  pendingReset: null, // { token, participant }
+  wishlistOwnerKey: null
 };
 
 // Detects whether the current browser/device renders a given emoji glyph (vs missing/tofu).
@@ -169,6 +170,7 @@ const els = {
   copyInviteBtn: document.getElementById('copy-invite-btn'),
   refreshRoomBtn: document.getElementById('refresh-room-btn'),
   leaveRoomBtn: document.getElementById('leave-room-btn'),
+  roomSettingsBtn: document.getElementById('room-settings-btn'),
 
   authCard: document.getElementById('auth-card'),
   firstUserAdminNotice: document.getElementById('first-user-admin-notice'),
@@ -200,6 +202,7 @@ const els = {
   meNudgeNotice: document.getElementById('me-nudge-notice'),
   meWishlistWarning: document.getElementById('me-wishlist-warning'),
   meWishlist: document.getElementById('me-wishlist'),
+  saveWishlistBtn: document.getElementById('save-wishlist-btn'),
 
   drawStatusMessage: document.getElementById('draw-status-message'),
   drawBtn: document.getElementById('draw-btn'),
@@ -208,6 +211,16 @@ const els = {
   rosterExclusionHint: document.getElementById('roster-exclusion-hint'),
   participantsList: document.getElementById('participants-list'),
   roomFooter: document.getElementById('room-footer'),
+
+  settingsDialog: document.getElementById('settings-dialog'),
+  closeSettingsBtn: document.getElementById('close-settings-btn'),
+  cancelSettingsBtn: document.getElementById('cancel-settings-btn'),
+  adminSettingsForm: document.getElementById('admin-settings-form'),
+  settingsRoomCode: document.getElementById('settings-room-code'),
+  adminMinParticipants: document.getElementById('admin-min-participants'),
+  adminMaxExclusions: document.getElementById('admin-max-exclusions'),
+  settingsLockedNote: document.getElementById('settings-locked-note'),
+  saveSettingsBtn: document.getElementById('save-settings-btn'),
 
   revealDialog: document.getElementById('reveal-dialog'),
   closeRevealBtn: document.getElementById('close-reveal-btn'),
@@ -330,6 +343,9 @@ function renderLoginParticipantList() {
     state.selectedLoginParticipantId = null;
     els.loginParticipantList.innerHTML =
       '<div class="login-participant-empty">No participants yet — use the Sign Up tab to join first!</div>';
+    els.loginPin.value = '';
+    els.loginPin.disabled = true;
+    els.loginPin.placeholder = 'Select your name first';
     els.loginSubmitBtn.disabled = true;
     return;
   }
@@ -339,7 +355,13 @@ function renderLoginParticipantList() {
     state.selectedLoginParticipantId = null;
   }
 
-  els.loginSubmitBtn.disabled = false;
+  const hasSelection = state.selectedLoginParticipantId !== null;
+  els.loginPin.disabled = !hasSelection;
+  els.loginPin.placeholder = hasSelection ? 'Enter your secret PIN' : 'Select your name first';
+  if (!hasSelection) {
+    els.loginPin.value = '';
+  }
+  els.loginSubmitBtn.disabled = !hasSelection;
 
   for (const p of state.participants) {
     const char = state.characterMap[p.character_id] || state.characters[0];
@@ -410,11 +432,17 @@ function renderRoom() {
       els.meAdminBadge.hidden = true;
       els.meBadges.hidden = true;
     }
-    els.meWishlist.value = me.wishlist || '';
+    const ownerKey = `${room.code}:${me.id}`;
+    if (state.wishlistOwnerKey !== ownerKey) {
+      els.meWishlist.value = me.wishlist || '';
+      state.wishlistOwnerKey = ownerKey;
+    }
+    updateSaveWishlistButton();
     const needsWishlist = room.status === 'drawn' && !(me.wishlist || '').trim();
     els.meNudgeNotice.hidden = !(needsWishlist && Boolean(me.wishlist_nudged_at));
     els.meWishlistWarning.hidden = !needsWishlist;
   } else {
+    state.wishlistOwnerKey = null;
     els.resetPinCard.hidden = true;
     els.authCard.hidden = false;
     els.profileCard.hidden = true;
@@ -490,6 +518,12 @@ function renderRoom() {
         ? 'Once Secret Santas are drawn, come back here to reveal your match and their wishlist.'
         : 'Sign up while signups are open, or log in.';
     }
+  }
+
+  // Admin Room Settings button in room banner
+  els.roomSettingsBtn.hidden = !me?.is_admin;
+  if (!me?.is_admin && els.settingsDialog.open) {
+    els.settingsDialog.close();
   }
 
   // Participants Roster (wishlists are intentionally NOT shown here — they stay private!)
@@ -773,7 +807,7 @@ async function loadRoom(code) {
   state.room = data.room;
   state.participants = data.participants;
   state.lockStatus = data.lock_status || { can_lock: false, reason: '' };
-  state.maxExclusions = data.max_exclusions ?? 3;
+  state.maxExclusions = data.room?.max_exclusions ?? data.max_exclusions ?? 3;
 
   if (data.me) {
     state.me = data.me;
@@ -819,6 +853,63 @@ function showRevealModal(recipient) {
   updateNudgeButton(recipient);
 
   els.revealDialog.showModal();
+}
+
+function openSettingsModal() {
+  if (!state.room || !state.me?.is_admin) return;
+  const isOpen = state.room.status === 'open';
+  els.settingsRoomCode.value = state.room.code;
+  els.adminMinParticipants.value = String(state.room.min_participants ?? 3);
+  els.adminMaxExclusions.value = String(state.room.max_exclusions ?? state.maxExclusions);
+  els.adminMinParticipants.disabled = !isOpen;
+  els.adminMaxExclusions.disabled = !isOpen;
+  els.saveSettingsBtn.hidden = !isOpen;
+  els.settingsLockedNote.hidden = isOpen;
+  els.settingsDialog.showModal();
+}
+
+function isWishlistDirty() {
+  if (!state.room || !state.me || els.profileCard.hidden) return false;
+  return els.meWishlist.value.trim() !== (state.me.wishlist || '').trim();
+}
+
+function updateSaveWishlistButton() {
+  if (!els.saveWishlistBtn) return;
+  els.saveWishlistBtn.disabled = !isWishlistDirty();
+}
+
+async function saveWishlist() {
+  const data = await api(`/api/rooms/${state.room.code}/me`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      wishlist: els.meWishlist.value
+    })
+  });
+  if (data.participant) {
+    state.me = data.participant;
+    els.meWishlist.value = data.participant.wishlist || '';
+    state.wishlistOwnerKey = `${state.room.code}:${data.participant.id}`;
+  }
+  updateSaveWishlistButton();
+}
+
+async function confirmUnsavedWishlist() {
+  if (!isWishlistDirty()) return true;
+  const shouldSave = window.confirm(
+    'You have unsaved changes to your wishlist.\n\nClick OK to save them before continuing, or Cancel to discard them.'
+  );
+  if (shouldSave) {
+    try {
+      await saveWishlist();
+      showToast('Wishlist saved!', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+      return false;
+    }
+  } else {
+    state.wishlistOwnerKey = null;
+  }
+  return true;
 }
 
 // Event listeners
@@ -867,7 +958,9 @@ els.copyInviteBtn.addEventListener('click', async () => {
 
 els.refreshRoomBtn.addEventListener('click', async () => {
   if (!state.room) return;
+  if (!(await confirmUnsavedWishlist())) return;
   try {
+    state.wishlistOwnerKey = null;
     await loadRoom(state.room.code);
     showToast('Room refreshed!', 'success');
   } catch (err) {
@@ -875,7 +968,8 @@ els.refreshRoomBtn.addEventListener('click', async () => {
   }
 });
 
-els.leaveRoomBtn.addEventListener('click', () => {
+els.leaveRoomBtn.addEventListener('click', async () => {
+  if (!(await confirmUnsavedWishlist())) return;
   state.room = null;
   state.participants = [];
   state.me = null;
@@ -883,6 +977,7 @@ els.leaveRoomBtn.addEventListener('click', () => {
   state.selectedLoginParticipantId = null;
   state.inspectedParticipantId = null;
   state.pendingReset = null;
+  state.wishlistOwnerKey = null;
   currentRevealedRecipient = null;
   const url = new URL(window.location.href);
   url.searchParams.delete('room');
@@ -969,28 +1064,63 @@ els.cancelResetPinBtn.addEventListener('click', () => {
   renderRoom();
 });
 
-els.logoutBtn.addEventListener('click', () => {
+els.logoutBtn.addEventListener('click', async () => {
+  if (!(await confirmUnsavedWishlist())) return;
   if (state.room) {
     clearSession(state.room.code);
   }
   state.me = null;
   state.token = null;
   state.inspectedParticipantId = null;
+  state.wishlistOwnerKey = null;
   currentRevealedRecipient = null;
   renderRoom();
 });
 
+els.meWishlist.addEventListener('input', updateSaveWishlistButton);
+
 els.updateProfileForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (!isWishlistDirty()) return;
   try {
-    await api(`/api/rooms/${state.room.code}/me`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        wishlist: els.meWishlist.value
-      })
-    });
+    await saveWishlist();
     await loadRoom(state.room.code);
     showToast('Wishlist saved!', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (isWishlistDirty()) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+els.roomSettingsBtn.addEventListener('click', openSettingsModal);
+els.closeSettingsBtn.addEventListener('click', () => els.settingsDialog.close());
+els.cancelSettingsBtn.addEventListener('click', () => els.settingsDialog.close());
+els.settingsDialog.addEventListener('click', (e) => {
+  if (e.target === els.settingsDialog) {
+    els.settingsDialog.close();
+  }
+});
+
+els.adminSettingsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.room) return;
+  try {
+    await api(`/api/rooms/${state.room.code}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        min_participants: Number(els.adminMinParticipants.value),
+        max_exclusions: Number(els.adminMaxExclusions.value)
+      })
+    });
+    els.settingsDialog.close();
+    await loadRoom(state.room.code);
+    showToast('Room settings updated!', 'success');
   } catch (err) {
     showToast(err.message, 'error');
   }

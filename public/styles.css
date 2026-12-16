@@ -352,6 +352,7 @@ h2, h3, h4 {
 
 input[type='text'],
 input[type='password'],
+input[type='number'],
 textarea,
 select {
   width: 100%;
@@ -369,6 +370,13 @@ textarea:focus,
 select:focus {
   outline: 3px solid var(--ice);
   outline-offset: 1px;
+}
+
+input:disabled:not(.settings-code-field),
+textarea:disabled,
+select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .checkbox-row {
@@ -1093,6 +1101,41 @@ select:focus {
 .reveal-wishlist-box p {
   margin: 0.25rem 0 0;
   white-space: pre-wrap;
+}
+
+.settings-dialog {
+  max-width: 440px;
+}
+
+.settings-content {
+  position: relative;
+  padding: 1.5rem;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.settings-content h2 {
+  margin: 0;
+  padding-right: 2.25rem;
+}
+
+.settings-content .settings-code-field {
+  background: var(--surface-alt);
+  color: var(--ink-soft);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 0.25rem;
 }
 
 .footer {

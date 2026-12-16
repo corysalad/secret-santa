@@ -5,6 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Secret Santa</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bungee&family=Fredoka:wght@400;500;600;700&display=swap"
@@ -46,6 +47,7 @@
       <div class="room-header-actions">
         <button type="button" id="copy-invite-btn" class="btn btn-sm btn-outline">Copy Invite Link</button>
         <button type="button" id="refresh-room-btn" class="btn btn-sm btn-outline">Refresh</button>
+        <button type="button" id="room-settings-btn" class="btn btn-sm btn-outline" hidden>Room Settings</button>
         <button type="button" id="leave-room-btn" class="btn btn-sm btn-ghost">← Switch Room</button>
       </div>
     </div>
@@ -193,9 +195,9 @@
               </div>
               <label class="field">
                 <span>Secret PIN</span>
-                <input type="password" id="login-pin" placeholder="Enter your secret PIN" required />
+                <input type="password" id="login-pin" placeholder="Select your name first" required disabled />
               </label>
-              <button type="submit" id="login-submit-btn" class="btn btn-secondary btn-lg" data-text="loginButton">
+              <button type="submit" id="login-submit-btn" class="btn btn-secondary btn-lg" data-text="loginButton" disabled>
                 Log In to My Profile
               </button>
             </form>
@@ -228,13 +230,13 @@
                 Secret Santa knows what to get you.
               </div>
               <label class="field">
-                <span>Your Gift Wishlist (Optional)</span>
+                <span>Your Gift Wishlist</span>
                 <textarea id="me-wishlist" rows="5" maxlength="600"
                   placeholder="Enter your gift wishlist..."></textarea>
                 <span class="field-hint">Only visible to your assigned Secret Santa once Secret Santas are drawn.</span>
               </label>
 
-              <button type="submit" class="btn btn-secondary">Save Wishlist</button>
+              <button type="submit" id="save-wishlist-btn" class="btn btn-secondary" disabled>Save Wishlist</button>
             </form>
           </section>
         </div>
@@ -304,6 +306,40 @@
       <button type="button" id="done-reveal-btn" class="btn btn-primary btn-lg" data-text="revealDone">
         Got It! (Keep It Secret)
       </button>
+    </div>
+  </dialog>
+
+  <!-- Room Settings Modal (Admin) -->
+  <dialog id="settings-dialog" class="reveal-dialog settings-dialog">
+    <div class="settings-content">
+      <button type="button" id="close-settings-btn" class="dialog-close" aria-label="Close room settings">✕</button>
+      <h2 class="heading-with-icon">
+        <span class="emoji-icon emoji-icon--heading" data-emoji="⚙️" data-fallback="SET" aria-hidden="true">⚙️</span>
+        <span>Room Settings</span>
+      </h2>
+      <form id="admin-settings-form" class="stack">
+        <label class="field">
+          <span>Invite Code</span>
+          <input type="text" id="settings-room-code" class="settings-code-field" disabled tabindex="-1" />
+        </label>
+        <div class="grid-two-tight">
+          <label class="field">
+            <span>Min Participants</span>
+            <input type="number" id="admin-min-participants" min="3" max="500" step="1" value="3" required />
+          </label>
+          <label class="field">
+            <span>Max Exclusions</span>
+            <input type="number" id="admin-max-exclusions" min="0" max="100" step="1" value="3" required />
+          </label>
+        </div>
+        <p id="settings-locked-note" class="muted small" hidden>
+          Settings are locked once Secret Santas have been drawn.
+        </p>
+        <div class="settings-actions">
+          <button type="submit" id="save-settings-btn" class="btn btn-primary">Save Settings</button>
+          <button type="button" id="cancel-settings-btn" class="btn btn-ghost">Close</button>
+        </div>
+      </form>
     </div>
   </dialog>
 

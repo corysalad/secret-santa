@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createDatabase } from '../src/db.js';
 import { buildApp, DEFAULT_MAX_EXCLUSIONS } from '../src/app.js';
 import { ICONS } from '../src/icons.js';
@@ -568,55 +569,95 @@ test('Secret Santa can anonymously nudge a recipient with an empty wishlist, and
   assert.equal(afterFill.status, 400);
 });
 
-test('MAX_EXCLUSIONS env var configures limit and lowering it preserves existing exclusions without breaking', async (t) => {
-  const db = createDatabase(':memory:');
-  const appHigh = buildApp({
-    db,
-    sessionSecret: 'test-secret',
-    env: { MAX_EXCLUSIONS: '4' },
-    logger: false
-  });
+test('per-room max_exclusions and min_participants initialize from env defaults and are editable only by admin', async (t) => {
+  const server = createTestServer({ env: { DEFAULT_MAX_EXCLUSIONS: '4', DEFAULT_MIN_PARTICIPANTS: '4' } });
+  t.after(() => server.close());
+  const { app } = server;
 
-  const room = await req(appHigh, '/api/rooms', 'POST', { name: 'Limit Test', code: 'LIMIT26' });
-  const a = await req(appHigh, '/api/rooms/LIMIT26/join', 'POST', { name: 'A', pin: '1111' });
-  const b = await req(appHigh, '/api/rooms/LIMIT26/join', 'POST', { name: 'B', pin: '2222' });
-  const c = await req(appHigh, '/api/rooms/LIMIT26/join', 'POST', { name: 'C', pin: '3333' });
-  const d = await req(appHigh, '/api/rooms/LIMIT26/join', 'POST', { name: 'D', pin: '4444' });
-  const e = await req(appHigh, '/api/rooms/LIMIT26/join', 'POST', { name: 'E', pin: '5555' });
+  // /api/config exposes env defaults
+  const cfg = await req(app, '/api/config');
+  assert.deepEqual(cfg.data.defaults, { minParticipants: 4, maxExclusions: 4 });
 
-  // Add 2 exclusions while limit is 4
-  assert.equal((await req(appHigh, `/api/rooms/LIMIT26/exclusions/${b.data.participant.id}`, 'POST', null, a.data.token)).status, 200);
-  assert.equal((await req(appHigh, `/api/rooms/LIMIT26/exclusions/${c.data.participant.id}`, 'POST', null, a.data.token)).status, 200);
-  await appHigh.close();
+  // Creating a room always uses server defaults (ignores client-supplied settings on create)
+  const defaultRoom = await req(app, '/api/rooms', 'POST', {
+    name: 'Defaults Test',
+    code: 'LIMIT26',
+    min_participants: 99,
+    max_exclusions: 0
+  });
+  assert.equal(defaultRoom.status, 201);
+  assert.equal(defaultRoom.data.room.max_exclusions, 4);
+  assert.equal(defaultRoom.data.room.min_participants, 4);
 
-  // Reopen with MAX_EXCLUSIONS lowered to 1
-  const appLow = buildApp({
-    db,
-    sessionSecret: 'test-secret',
-    env: { MAX_EXCLUSIONS: '1' },
-    logger: false
-  });
-  t.after(async () => {
-    await appLow.close();
-    db.close();
-  });
+  const a = await req(app, '/api/rooms/LIMIT26/join', 'POST', { name: 'A', pin: '1111' });
+  const b = await req(app, '/api/rooms/LIMIT26/join', 'POST', { name: 'B', pin: '2222' });
+  const c = await req(app, '/api/rooms/LIMIT26/join', 'POST', { name: 'C', pin: '3333' });
+
+  // 3 participants is below room's min_participants=4
+  const state3 = await req(app, '/api/rooms/LIMIT26', 'GET', null, a.data.token);
+  assert.equal(state3.data.min_participants, 4);
+  assert.equal(state3.data.lock_status.can_lock, false);
+  assert.equal((await req(app, '/api/rooms/LIMIT26/draw', 'POST', null, a.data.token)).status, 400);
+
+  const d = await req(app, '/api/rooms/LIMIT26/join', 'POST', { name: 'D', pin: '4444' });
+  const e = await req(app, '/api/rooms/LIMIT26/join', 'POST', { name: 'E', pin: '5555' });
+
+  // Add 2 exclusions while room limit is 4
+  assert.equal((await req(app, `/api/rooms/LIMIT26/exclusions/${b.data.participant.id}`, 'POST', null, a.data.token)).status, 200);
+  assert.equal((await req(app, `/api/rooms/LIMIT26/exclusions/${c.data.participant.id}`, 'POST', null, a.data.token)).status, 200);
+
+  // Admin lowers room max_exclusions to 1 and min_participants to 3 (rejects < 3)
+  const badPatch = await req(app, '/api/rooms/LIMIT26/settings', 'PATCH', { min_participants: 2 }, a.data.token);
+  assert.equal(badPatch.status, 400);
+
+  const patched = await req(
+    app,
+    '/api/rooms/LIMIT26/settings',
+    'PATCH',
+    { min_participants: 3, max_exclusions: 1 },
+    a.data.token
+  );
+  assert.equal(patched.status, 200);
+  assert.equal(patched.data.room.min_participants, 3);
+  assert.equal(patched.data.room.max_exclusions, 1);
 
   // Existing 2 exclusions are preserved without error
-  const roomState = await req(appLow, '/api/rooms/LIMIT26', 'GET', null, a.data.token);
+  const roomState = await req(app, '/api/rooms/LIMIT26', 'GET', null, a.data.token);
   assert.equal(roomState.status, 200);
   assert.equal(roomState.data.max_exclusions, 1);
+  assert.equal(roomState.data.min_participants, 3);
   assert.equal(roomState.data.me.excluded_ids.length, 2);
 
   // Adding a 3rd exclusion is blocked
-  const blocked = await req(appLow, `/api/rooms/LIMIT26/exclusions/${d.data.participant.id}`, 'POST', null, a.data.token);
+  const blocked = await req(app, `/api/rooms/LIMIT26/exclusions/${d.data.participant.id}`, 'POST', null, a.data.token);
   assert.equal(blocked.status, 400);
 
-  // Drawing still works cleanly and respects all existing exclusions
-  const draw = await req(appLow, '/api/rooms/LIMIT26/draw', 'POST', null, a.data.token);
+  // Drawing works cleanly and respects all existing exclusions
+  const draw = await req(app, '/api/rooms/LIMIT26/draw', 'POST', null, a.data.token);
   assert.equal(draw.status, 200);
   assert.notEqual(draw.data.recipient.id, b.data.participant.id);
   assert.notEqual(draw.data.recipient.id, c.data.participant.id);
   assert.ok([d.data.participant.id, e.data.participant.id].includes(draw.data.recipient.id));
+
+  // Room settings cannot be changed after draw
+  const afterDraw = await req(
+    app,
+    '/api/rooms/LIMIT26/settings',
+    'PATCH',
+    { max_exclusions: 5 },
+    a.data.token
+  );
+  assert.equal(afterDraw.status, 409);
+
+  // Env values below 3 still enforce the hard minimum of 3
+  const lowServer = createTestServer({ env: { DEFAULT_MIN_PARTICIPANTS: '2' } });
+  t.after(() => lowServer.close());
+  await req(lowServer.app, '/api/rooms', 'POST', { name: 'Low Min', code: 'LOW26' });
+  const x = await req(lowServer.app, '/api/rooms/LOW26/join', 'POST', { name: 'X', pin: '1111' });
+  await req(lowServer.app, '/api/rooms/LOW26/join', 'POST', { name: 'Y', pin: '2222' });
+  const lowState = await req(lowServer.app, '/api/rooms/LOW26', 'GET', null, x.data.token);
+  assert.equal(lowState.data.min_participants, 3);
+  assert.equal(lowState.data.lock_status.can_lock, false);
 });
 
 test('all admin endpoints reject unauthenticated, non-admin, and cross-room admin requests', async (t) => {
@@ -635,20 +676,21 @@ test('all admin endpoints reject unauthenticated, non-admin, and cross-room admi
   await req(app, `/api/rooms/ROOMA/exclusions/${userA2.data.participant.id}`, 'POST', null, userA.data.token);
 
   const adminCalls = [
-    ['POST', `/api/rooms/ROOMA/draw`],
-    ['DELETE', `/api/rooms/ROOMA/participants/${userA2.data.participant.id}`],
-    ['DELETE', `/api/rooms/ROOMA/participants/${userA.data.participant.id}/exclusions/${userA2.data.participant.id}`],
-    ['POST', `/api/rooms/ROOMA/participants/${userA.data.participant.id}/reset-link`]
+    ['PATCH', `/api/rooms/ROOMA/settings`, { min_participants: 4, max_exclusions: 2 }],
+    ['POST', `/api/rooms/ROOMA/draw`, null],
+    ['DELETE', `/api/rooms/ROOMA/participants/${userA2.data.participant.id}`, null],
+    ['DELETE', `/api/rooms/ROOMA/participants/${userA.data.participant.id}/exclusions/${userA2.data.participant.id}`, null],
+    ['POST', `/api/rooms/ROOMA/participants/${userA.data.participant.id}/reset-link`, null]
   ];
 
-  for (const [method, url] of adminCalls) {
-    const unauth = await req(app, url, method);
+  for (const [method, url, body] of adminCalls) {
+    const unauth = await req(app, url, method, body);
     assert.equal(unauth.status, 401, `Expected 401 for unauthenticated ${method} ${url}`);
 
-    const nonAdmin = await req(app, url, method, null, userA.data.token);
+    const nonAdmin = await req(app, url, method, body, userA.data.token);
     assert.equal(nonAdmin.status, 403, `Expected 403 for non-admin ${method} ${url}`);
 
-    const crossRoomAdmin = await req(app, url, method, null, adminB.data.token);
+    const crossRoomAdmin = await req(app, url, method, body, adminB.data.token);
     assert.equal(crossRoomAdmin.status, 401, `Expected 401 for cross-room admin ${method} ${url}`);
   }
 
@@ -751,4 +793,60 @@ test('persists generated session secret across database reopens on filesystem', 
   db2.close();
 
   assert.equal(secondSecret, firstSecret);
+});
+
+test('versioned SQLite migrations upgrade pre-existing database in place without data loss', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'secret-santa-migrate-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+  const dbPath = path.join(tmpDir, 'legacy.db');
+
+  // Seed an older pre-v2 database missing min_participants/max_exclusions on rooms
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    CREATE TABLE rooms (
+      code TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      budget TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      drawn_at TEXT
+    );
+    CREATE TABLE participants (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      pin_hash TEXT NOT NULL,
+      character_id TEXT NOT NULL,
+      wishlist TEXT NOT NULL DEFAULT '',
+      partner_id INTEGER,
+      solo_confirmed INTEGER NOT NULL DEFAULT 0,
+      assigned_to_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (room_code, name)
+    );
+    INSERT INTO rooms (code, name, budget) VALUES ('OLD25', 'Legacy Room', '$25');
+    INSERT INTO participants (room_code, name, pin_hash, character_id) VALUES ('OLD25', 'Alice', 'hash', 'santa');
+  `);
+  legacy.close();
+
+  // Opening with createDatabase runs v1 & v2 migrations atomically
+  const migrated = createDatabase(dbPath);
+  assert.equal(migrated.getSchemaVersion(), 2);
+
+  const room = migrated.getRoom('OLD25');
+  assert.equal(room.name, 'Legacy Room');
+  assert.equal(room.min_participants, 3);
+  assert.equal(room.max_exclusions, 3);
+
+  const participants = migrated.listParticipants('OLD25');
+  assert.equal(participants.length, 1);
+  assert.equal(participants[0].is_admin, 1);
+  migrated.close();
+
+  // Reopening is idempotent
+  const reopened = createDatabase(dbPath);
+  assert.equal(reopened.getSchemaVersion(), 2);
+  assert.equal(reopened.getRoom('OLD25').min_participants, 3);
+  reopened.close();
 });

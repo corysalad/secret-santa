@@ -16,7 +16,7 @@ Create a room (with a custom or random room code) and drop the link in the group
 
 - **No accounts.** People sign up with a name and a PIN (hashed with random-salted `scrypt`). Returning users just tap their name from the list and enter their PIN.
 - **Admin controls.** The first registered user in a room is the admin — they can inspect (`🔍`) or remove other users' exclusions, remove participants before Secret Santas are drawn, generate 24-hour one-time PIN reset links (before or after), and trigger the draw when ready.
-- **Family & partner exclusions.** Click `🚫` next to anyone in the roster to exclude them so you won't draw them (configurable `MAX_EXCLUSIONS`, default 3 per person — opt-in per participant).
+- **Family & partner exclusions.** Click `🚫` next to anyone in the roster to exclude them so you won't draw them (configurable per room, default 3 per person — opt-in per participant).
 - **Private wishlists & anonymous nudges.** Wishlists are never shown publicly — only your assigned Secret Santa sees yours once Secret Santas are drawn, and they can send an anonymous nudge if your wishlist is still blank.
 - **Christmas emoji icons** selectable at signup, with username-hashed accent colors and automatic text fallbacks on devices without emoji support.
 - **Light & dark mode.** Follows your system theme by default with a top-right toggle.
@@ -33,13 +33,14 @@ cp .env.example .env
 ```dotenv
 PORT=8787
 DISABLE_NEW_ROOMS=false
-MAX_EXCLUSIONS=3
+DEFAULT_MAX_EXCLUSIONS=3
+DEFAULT_MIN_PARTICIPANTS=3
 SITE_NAME=The Smith Family Secret Santa
 REVEAL_KICKER=🎄 The Elves Have Spoken! 🎄
 ```
 
 - Set `DISABLE_NEW_ROOMS=true` after creating your room to block creating additional rooms.
-- Set `MAX_EXCLUSIONS` (default `3`) to change how many exclusions each participant can add.
+- Set `DEFAULT_MAX_EXCLUSIONS` (default `3`) and `DEFAULT_MIN_PARTICIPANTS` (default & hard floor `3`) to set the initial defaults for new rooms; the room admin can edit both from **Room Settings** in the room banner while open.
 - Every optional text override is listed in `DEFAULT_TEXT` in [`src/config.js`](src/config.js) and [`.env.example`](.env.example).
 
 ## Run Locally
@@ -120,8 +121,9 @@ Health check endpoint: `GET /healthz`.
 Forked from [MapleBudget/secret-santa](https://github.com/MapleBudget/secret-santa). Key changes in this fork:
 
 - **Self-hosted Node.js + Fastify + SQLite:** Removed Cloudflare Workers / Wrangler / Durable Objects in favor of a standalone Fastify server (`src/app.js`, `src/server.js`) with filesystem SQLite (`node:sqlite`), `Dockerfile`, `docker-entrypoint.sh` (`PUID`/`PGID`), `docker.sh`, and a `docker-compose.yml` setup with `cloudflared`.
-- **`.env` configuration:** Loaded site customization via `dotenv` so personal details stay out of Git, and added `DISABLE_NEW_ROOMS` and `MAX_EXCLUSIONS` env flags.
-- **Admin role & controls:** First user to join a room becomes admin; only the admin can trigger the draw (with confirmation), remove participants before the draw, inspect/remove other users' exclusions, and generate 24-hour one-time PIN reset links. Removed the `1/X Ready` / solo-confirmation workflow.
+- **`.env` configuration:** Loaded site customization via `dotenv` so personal details stay out of Git, and added `DISABLE_NEW_ROOMS`, `DEFAULT_MAX_EXCLUSIONS`, and `DEFAULT_MIN_PARTICIPANTS` env vars.
+- **Per-room settings & automatic DB migrations:** Stored `min_participants` (hard floor 3) and `max_exclusions` per room—editable by the room admin via the **Room Settings** modal in the room banner while open—and added versioned transactional SQLite migrations (`PRAGMA user_version`) that upgrade existing databases in place on startup.
+- **Admin role & controls:** First user to join a room becomes admin; only the admin can edit room settings while open, trigger the draw (with confirmation), remove participants before the draw, inspect/remove other users' exclusions, and generate 24-hour one-time PIN reset links. Removed the `1/X Ready` / solo-confirmation workflow.
 - **1-way family exclusions & bottleneck detection:** Replaced the single partner dropdown with per-user clickable `🚫` exclusions (configurable cap, default 3), Hall's Marriage Theorem bottleneck detection identifying overly-restricted users, and post-draw transactional integrity verification before SQLite commit.
 - **Private wishlists & nudges:** Made wishlists private to each participant's Secret Santa after drawing, added blank-wishlist warnings, and added an anonymous wishlist nudge button in the reveal modal.
 - **Auth & security:** Replaced username-derived SHA-256 PIN hashing with per-row random-salted `scrypt` (`3–20` char PINs), HMAC-SHA256 session tokens, and a Returning User participant picker (PIN-only login).

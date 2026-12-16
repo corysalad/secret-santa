@@ -11,11 +11,53 @@ const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 const ROOM_CODE_PATTERN = /^[A-Z0-9_-]{3,20}$/i;
 const RESET_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_MAX_EXCLUSIONS = 3;
+export const DEFAULT_MIN_PARTICIPANTS = 3;
+
+function parseStrictInt(value) {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
 
 function parseMaxExclusions(value, fallback = DEFAULT_MAX_EXCLUSIONS) {
   if (value === undefined || value === null || String(value).trim() === '') return fallback;
-  const parsed = Number.parseInt(String(value).trim(), 10);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+  const parsed = parseStrictInt(value);
+  return parsed !== null && parsed >= 0 && parsed <= 100 ? parsed : fallback;
+}
+
+function parseMinParticipants(value, fallback = DEFAULT_MIN_PARTICIPANTS) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const parsed = parseStrictInt(value);
+  return parsed !== null && parsed >= 3 && parsed <= 500 ? parsed : fallback;
+}
+
+function validateRoomSettingsInput(body, defaults) {
+  let minParticipants = defaults.minParticipants;
+  if (body.min_participants !== undefined && body.min_participants !== null && String(body.min_participants).trim() !== '') {
+    const parsed = parseStrictInt(body.min_participants);
+    if (parsed === null || parsed < 3 || parsed > 500) {
+      return { error: 'Minimum participants must be a whole number between 3 and 500.' };
+    }
+    minParticipants = parsed;
+  }
+
+  let maxExclusions = defaults.maxExclusions;
+  if (body.max_exclusions !== undefined && body.max_exclusions !== null && String(body.max_exclusions).trim() !== '') {
+    const parsed = parseStrictInt(body.max_exclusions);
+    if (parsed === null || parsed < 0 || parsed > 100) {
+      return { error: 'Max exclusions must be a whole number between 0 and 100.' };
+    }
+    maxExclusions = parsed;
+  }
+
+  return { minParticipants, maxExclusions };
 }
 
 function sha256Hex(input) {
@@ -107,11 +149,11 @@ function sanitizeSelfParticipant(row) {
   };
 }
 
-function evaluateLockability(participants) {
-  if (participants.length < 3) {
+function evaluateLockability(participants, minParticipants = DEFAULT_MIN_PARTICIPANTS) {
+  if (participants.length < minParticipants) {
     return {
       can_lock: false,
-      reason: `Need at least 3 participants to draw Secret Santas (currently ${participants.length}).`,
+      reason: `Waiting for at least ${minParticipants} participants to draw Secret Santas (currently ${participants.length}).`,
       blocked_names: []
     };
   }
@@ -183,7 +225,8 @@ export function buildApp({
 
       const site = getSiteConfig(env);
       const allowNewRooms = !isTruthyEnv(env.DISABLE_NEW_ROOMS);
-      const maxExclusions = parseMaxExclusions(env.MAX_EXCLUSIONS);
+      const defaultMaxExclusions = parseMaxExclusions(env.DEFAULT_MAX_EXCLUSIONS);
+      const defaultMinParticipants = parseMinParticipants(env.DEFAULT_MIN_PARTICIPANTS);
 
       function getAuthenticatedParticipant(request, roomCode) {
         const authHeader = request.headers.authorization || '';
@@ -213,7 +256,11 @@ export function buildApp({
       api.get('/config', async () => ({
         text: site.text,
         characters: site.icons,
-        allowNewRooms
+        allowNewRooms,
+        defaults: {
+          minParticipants: defaultMinParticipants,
+          maxExclusions: defaultMaxExclusions
+        }
       }));
 
       api.get('/characters', async () => ({
@@ -256,7 +303,13 @@ export function buildApp({
 
         let room;
         try {
-          room = db.createRoom({ code, name, budget });
+          room = db.createRoom({
+            code,
+            name,
+            budget,
+            minParticipants: defaultMinParticipants,
+            maxExclusions: defaultMaxExclusions
+          });
         } catch (err) {
           if (String(err?.message || '').includes('UNIQUE')) {
             return reply.code(409).send({
@@ -282,7 +335,7 @@ export function buildApp({
 
         let lockStatus = { can_lock: false, reason: null, blocked_names: [] };
         if (room.status === 'open') {
-          const fullStatus = evaluateLockability(rawParticipants);
+          const fullStatus = evaluateLockability(rawParticipants, room.min_participants);
           lockStatus = isAdmin
             ? fullStatus
             : { can_lock: fullStatus.can_lock, reason: null, blocked_names: [] };
@@ -292,9 +345,48 @@ export function buildApp({
           room,
           participants,
           lock_status: lockStatus,
-          max_exclusions: maxExclusions,
+          max_exclusions: room.max_exclusions,
+          min_participants: room.min_participants,
           me: me ? sanitizeSelfParticipant(me) : null
         };
+      });
+
+      // PATCH /api/rooms/:code/settings (admin-only, while room is open)
+      api.patch('/rooms/:code/settings', async (request, reply) => {
+        const found = resolveRoom(request, reply);
+        if (!found) return;
+
+        const { roomCode, room } = found;
+        const me = getAuthenticatedParticipant(request, roomCode);
+        if (!me) {
+          return reply.code(401).send({ error: 'Unauthorized. Please log in first.' });
+        }
+        if (!me.is_admin) {
+          return reply.code(403).send({ error: 'Only the room admin can update room settings.' });
+        }
+        if (room.status !== 'open') {
+          return reply
+            .code(409)
+            .send({ error: 'Room settings cannot be changed after Secret Santas have been drawn.' });
+        }
+
+        const body = request.body || {};
+        const settings = validateRoomSettingsInput(body, {
+          minParticipants: room.min_participants,
+          maxExclusions: room.max_exclusions
+        });
+        if (settings.error) {
+          return reply.code(400).send({ error: settings.error });
+        }
+
+        const updated = db.updateRoomSettings(roomCode, settings);
+        if (!updated) {
+          return reply
+            .code(409)
+            .send({ error: 'Room settings cannot be changed after Secret Santas have been drawn.' });
+        }
+
+        return { room: updated };
       });
 
       api.post('/rooms/:code/join', async (request, reply) => {
@@ -426,7 +518,7 @@ export function buildApp({
         return { participant: sanitizeSelfParticipant(updated) };
       });
 
-      // POST /api/rooms/:code/exclusions/:id (add 1-way exclusion, up to MAX_EXCLUSIONS per participant)
+      // POST /api/rooms/:code/exclusions/:id (add 1-way exclusion, up to the room's max_exclusions per participant)
       api.post('/rooms/:code/exclusions/:id', async (request, reply) => {
         const found = resolveRoom(request, reply);
         if (!found) return;
@@ -454,10 +546,11 @@ export function buildApp({
           return reply.code(404).send({ error: 'Participant not found in this room.' });
         }
 
-        const result = db.addExclusion(roomCode, me.id, targetId, maxExclusions);
+        const roomMaxExclusions = room.max_exclusions;
+        const result = db.addExclusion(roomCode, me.id, targetId, roomMaxExclusions);
         if (!result.ok) {
           return reply.code(400).send({
-            error: `You can exclude at most ${maxExclusions} ${maxExclusions === 1 ? 'person' : 'people'}.`
+            error: `You can exclude at most ${roomMaxExclusions} ${roomMaxExclusions === 1 ? 'person' : 'people'}.`
           });
         }
 
@@ -507,7 +600,7 @@ export function buildApp({
           }
 
           const participants = db.listParticipants(roomCode);
-          const lockStatus = evaluateLockability(participants);
+          const lockStatus = evaluateLockability(participants, room.min_participants);
           if (!lockStatus.can_lock) {
             return reply.code(400).send({ error: lockStatus.reason });
           }
@@ -519,7 +612,7 @@ export function buildApp({
             return reply.code(400).send({ error: err.message });
           }
 
-          db.saveDraw(roomCode, assignment);
+          db.saveDraw(roomCode, assignment, room.min_participants);
         }
 
         const assignedToId = db.getAssignedToId(me.id, roomCode);
