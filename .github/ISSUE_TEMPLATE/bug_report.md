@@ -12,5 +12,5 @@ labels: bug
 1.
 2.
 
-**Where:** live demo, your own deploy, or `npm run dev:local`
+**Where:** Docker/Unraid or local (`npm run server`)
 **Browser and device:**

@@ -1,35 +1,55 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Secret Santa</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Bungee&family=Fredoka:wght@400;500;600;700&display=swap"
-    rel="stylesheet"
-  />
+  <link href="https://fonts.googleapis.com/css2?family=Bungee&family=Fredoka:wght@400;500;600;700&display=swap"
+    rel="stylesheet" />
+  <script>
+    try {
+      const savedTheme = localStorage.getItem('santa_theme');
+      if (savedTheme === 'dark' || savedTheme === 'light') {
+        document.documentElement.dataset.theme = savedTheme;
+      }
+    } catch { }
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
+
 <body>
   <div class="trattoria-ribbon" aria-hidden="true"></div>
 
   <header class="hero">
+    <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" aria-label="Toggle dark mode"
+      title="Toggle dark mode">
+      <span class="emoji-icon emoji-icon--inline" data-emoji="🌙" data-fallback="DARK" aria-hidden="true">🌙</span>
+    </button>
     <div class="hero-inner">
-      <div class="hero-topbar">
-        <div class="hero-badge" data-text="heroBadge">🎄 HOLIDAY EDITION 🎄</div>
-        <button type="button" id="jingle-toggle-btn" class="jingle-btn" aria-pressed="false">
-          🔔 Jingle: OFF
-        </button>
-      </div>
       <h1 data-text="siteName">Secret Santa</h1>
     </div>
-
-    <div class="cast-marquee" aria-label="Featured Characters">
-      <div class="cast-track" id="cast-strip"></div>
-    </div>
   </header>
+
+  <!-- Full-width Room Top Banner (shown when inside a room) -->
+  <div id="room-banner" class="room-banner" hidden>
+    <div class="room-banner-inner">
+      <div class="room-header-main">
+        <div class="room-tags">
+          <span class="pill" id="room-status-pill">OPEN</span>
+          <span class="pill pill-budget" id="room-budget-pill" hidden></span>
+        </div>
+        <h2 id="room-title">Loading Room...</h2>
+      </div>
+      <div class="room-header-actions">
+        <button type="button" id="copy-invite-btn" class="btn btn-sm btn-outline">Copy Invite Link</button>
+        <button type="button" id="refresh-room-btn" class="btn btn-sm btn-outline">Refresh</button>
+        <button type="button" id="leave-room-btn" class="btn btn-sm btn-ghost">← Switch Room</button>
+      </div>
+    </div>
+  </div>
 
   <main class="container">
     <!-- Toast / Alert Banner -->
@@ -37,41 +57,54 @@
 
     <!-- View 1: Create or Join a Room -->
     <section id="landing-view" class="grid-two">
-      <article class="card card-red">
-        <h2>🎅 Create a Secret Santa Group</h2>
-        <p class="muted">Start a room for your friends, family, or Discord server and share the invite link.</p>
+      <article id="create-room-card" class="card card-red">
+        <h2 class="heading-with-icon">
+          <span class="emoji-icon emoji-icon--heading" data-emoji="🎅" data-fallback="SANTA"
+            aria-hidden="true">🎅</span>
+          <span>Create a Secret Santa Group</span>
+        </h2>
+        <p class="muted">Start a room for your friends, family, or group chat and share the invite link.</p>
+        <div id="create-room-disabled-notice" class="disabled-notice" hidden>
+          Creating new groups is currently disabled. Enter a room code to join an existing group.
+        </div>
         <form id="create-room-form" class="stack">
           <label class="field">
             <span>Group Name</span>
-            <input type="text" id="create-room-name" placeholder="e.g. Family Christmas 2026" data-placeholder="groupNamePlaceholder" maxlength="80" required />
+            <input type="text" id="create-room-name" placeholder="e.g. Family Christmas 2026"
+              data-placeholder="groupNamePlaceholder" maxlength="80" required />
+          </label>
+          <label class="field">
+            <span>Custom Room Code (Optional)</span>
+            <input type="text" id="create-room-code" placeholder="e.g. WINTER-2026 (leave blank for random)"
+              minlength="3" maxlength="20" pattern="[A-Za-z0-9_-]{3,20}"
+              title="3-20 characters: letters, numbers, hyphens, or underscores" style="text-transform: uppercase" />
+            <span class="field-hint">3–20 characters: letters, numbers, hyphens (-), or underscores (_).</span>
           </label>
           <label class="field">
             <span>Gift Budget (Optional)</span>
-            <input type="text" id="create-room-budget" placeholder="e.g. $25" data-placeholder="budgetPlaceholder" maxlength="60" />
+            <input type="text" id="create-room-budget" placeholder="e.g. $25" data-placeholder="budgetPlaceholder"
+              maxlength="60" />
           </label>
           <button type="submit" class="btn btn-primary btn-lg" data-text="createButton">
-            🎄 Create Room &amp; Get Invite Link
+            Create Room &amp; Get Invite Link
           </button>
         </form>
       </article>
 
       <article class="card card-green">
-        <h2>🎟️ Join Existing Group</h2>
+        <h2 class="heading-with-icon">
+          <span class="emoji-icon emoji-icon--heading" data-emoji="🎄" data-fallback="TREE" aria-hidden="true">🎄</span>
+          <span>Join Existing Group</span>
+        </h2>
         <p class="muted">Already have a room code from your group chat? Enter it below to jump in.</p>
         <form id="join-room-form" class="stack">
           <label class="field">
             <span>Room Code</span>
-            <input
-              type="text"
-              id="join-room-code"
-              placeholder="e.g. SNOW42" data-placeholder="roomCodePlaceholder"
-              maxlength="20"
-              style="text-transform: uppercase"
-              required
-            />
+            <input type="text" id="join-room-code" placeholder="e.g. SNOW42" data-placeholder="roomCodePlaceholder"
+              maxlength="20" style="text-transform: uppercase" required />
           </label>
           <button type="submit" class="btn btn-secondary btn-lg" data-text="joinButton">
-            🎟️ Join Room
+            Join Room
           </button>
         </form>
       </article>
@@ -79,34 +112,42 @@
 
     <!-- View 2: Inside a Room -->
     <section id="room-view" hidden>
-      <!-- Room Header -->
-      <div class="room-header card">
-        <div class="room-header-main">
-          <div class="room-tags">
-            <span class="pill pill-code" id="room-code-pill">CODE: ---</span>
-            <span class="pill" id="room-status-pill">OPEN</span>
-            <span class="pill pill-budget" id="room-budget-pill" hidden></span>
-          </div>
-          <h2 id="room-title">Loading Room...</h2>
-        </div>
-        <div class="room-header-actions">
-          <button type="button" id="copy-invite-btn" class="btn btn-outline">🔗 Copy Invite Link</button>
-          <button type="button" id="refresh-room-btn" class="btn btn-outline">🔄 Refresh</button>
-          <button type="button" id="leave-room-btn" class="btn btn-ghost">← Switch Room</button>
-        </div>
-      </div>
-
       <div class="room-layout">
-        <!-- Left Column: Auth / My Profile / Partner & Wishlist -->
+        <!-- Left Column: Reset PIN / Auth / My Profile / Partner & Private Wishlist -->
         <div class="stack-lg">
+          <!-- One-Time PIN Reset Card (shown when visiting ?room=CODE&reset=TOKEN) -->
+          <section id="reset-pin-card" class="card card-red" hidden>
+            <h3 class="heading-with-icon">
+              <span class="emoji-icon emoji-icon--heading" data-emoji="🔔" data-fallback="PIN"
+                aria-hidden="true">🔔</span>
+              <span>Reset Your Secret PIN</span>
+            </h3>
+            <p id="reset-pin-subtitle" class="muted">Enter a new secret PIN for your profile.</p>
+            <form id="reset-pin-form" class="stack">
+              <label class="field">
+                <span>New Secret PIN</span>
+                <input type="password" id="reset-pin-input" placeholder="3-20 chars" minlength="3" maxlength="20"
+                  required />
+              </label>
+              <div class="reset-pin-actions">
+                <button type="submit" class="btn btn-primary btn-lg">Save New PIN &amp; Log In</button>
+                <button type="button" id="cancel-reset-pin-btn" class="btn btn-ghost">Cancel</button>
+              </div>
+            </form>
+          </section>
+
           <!-- Not Logged In Card -->
           <section id="auth-card" class="card">
+            <div id="first-user-admin-notice" class="info-notice" hidden>
+              <strong>You're first!</strong> Signing up first makes you the room admin — you'll be able to manage the
+              room and draw Secret Santas when everyone has joined.
+            </div>
             <div class="tabs" role="tablist">
               <button type="button" class="tab active" id="tab-signup" role="tab" aria-selected="true">
-                ✨ Sign Up
+                Sign Up
               </button>
               <button type="button" class="tab" id="tab-login" role="tab" aria-selected="false">
-                🔑 Returning User
+                Returning User
               </button>
             </div>
 
@@ -115,59 +156,47 @@
               <div class="grid-two-tight">
                 <label class="field">
                   <span>Your Name</span>
-                  <input type="text" id="signup-name" placeholder="e.g. Alex" data-placeholder="yourNamePlaceholder" maxlength="40" required />
+                  <input type="text" id="signup-name" placeholder="e.g. Alex" data-placeholder="yourNamePlaceholder"
+                    maxlength="40" required />
                 </label>
                 <label class="field">
-                  <span>Secret PIN (keeps your draw private)</span>
-                  <input type="password" id="signup-pin" placeholder="2-20 chars" minlength="2" maxlength="20" required />
+                  <span>Secret PIN (used to log in)</span>
+                  <input type="password" id="signup-pin" placeholder="3-20 chars" minlength="3" maxlength="20"
+                    required />
                 </label>
               </div>
 
               <div class="field">
-                <span>Choose Your Holiday Avatar</span>
+                <span>Choose Your Holiday Icon</span>
                 <div id="signup-character-grid" class="character-grid"></div>
               </div>
 
               <label class="field">
-                <span>Optional Gift Wishlist</span>
-                <textarea
-                  id="signup-wishlist"
-                  rows="3"
-                  maxlength="600"
-                  placeholder="Enter your gift wishlist..."
-                ></textarea>
+                <span>Gift Wishlist (can be edited later)</span>
+                <textarea id="signup-wishlist" rows="5" maxlength="600"
+                  placeholder="Enter your gift wishlist..."></textarea>
+                <span class="field-hint">Your wishlist will only be visible to your Secret Santa once Secret Santas are
+                  drawn.</span>
               </label>
 
-              <div class="partner-box">
-                <label class="field">
-                  <span>Designate Your Partner (Excluded from drawing you)</span>
-                  <select id="signup-partner">
-                    <option value="">-- Decide later (once partner signs up) --</option>
-                  </select>
-                </label>
-                <label class="checkbox-row">
-                  <input type="checkbox" id="signup-solo" />
-                  <span>I don't have a partner in this group (Solo)</span>
-                </label>
-              </div>
-
               <button type="submit" class="btn btn-primary btn-lg" data-text="signupButton">
-                🎁 Join Secret Santa
+                Join Secret Santa
               </button>
             </form>
 
-            <!-- Login Form -->
+            <!-- Returning User Login Form -->
             <form id="login-form" class="stack" hidden>
-              <label class="field">
-                <span>Your Name</span>
-                <input type="text" id="login-name" placeholder="Exact name you signed up with" required />
-              </label>
+              <div class="field">
+                <span>Select Your Name</span>
+                <div id="login-participant-list" class="login-participant-list" role="radiogroup"
+                  aria-label="Registered participants"></div>
+              </div>
               <label class="field">
                 <span>Secret PIN</span>
-                <input type="password" id="login-pin" placeholder="Your secret PIN" required />
+                <input type="password" id="login-pin" placeholder="Enter your secret PIN" required />
               </label>
-              <button type="submit" class="btn btn-secondary btn-lg" data-text="loginButton">
-                🔑 Log In to My Profile
+              <button type="submit" id="login-submit-btn" class="btn btn-secondary btn-lg" data-text="loginButton">
+                Log In to My Profile
               </button>
             </form>
           </section>
@@ -181,76 +210,67 @@
                   <h3 id="me-name">Participant</h3>
                   <button type="button" id="logout-btn" class="btn btn-sm btn-ghost">Log Out</button>
                 </div>
-                <p id="me-character-label" class="character-tag"></p>
+                <div id="me-badges" class="participant-tags" hidden>
+                  <span id="me-admin-badge" class="pill pill-sm pill-admin" hidden></span>
+                </div>
               </div>
             </div>
 
             <form id="update-profile-form" class="stack">
-              <div id="me-partner-section" class="partner-box">
-                <div class="partner-header">
-                  <strong>💑 Partner Exclusion</strong>
-                  <span id="me-partner-status" class="pill pill-sm"></span>
-                </div>
-                <p class="muted small">
-                  Your designated partner will be <strong>excluded from drawing you</strong> (and you from drawing them).
-                  If they haven't joined yet, wait for them to sign up and select them here.
-                </p>
-                <label class="field">
-                  <span>Designated Partner</span>
-                  <select id="me-partner-select"></select>
-                </label>
-                <label class="checkbox-row">
-                  <input type="checkbox" id="me-solo-checkbox" />
-                  <span>Confirm no partner (Solo participant)</span>
-                </label>
+              <div id="me-nudge-notice" class="nudge-notice" role="alert" hidden>
+                <span class="emoji-icon emoji-icon--inline" data-emoji="🎅" data-fallback="SANTA"
+                  aria-hidden="true">🎅</span>
+                <span><strong>Your Secret Santa nudged you!</strong> They're waiting on your wishlist so they know what
+                  to get you.</span>
               </div>
-
+              <div id="me-wishlist-warning" class="wishlist-warning" role="alert" hidden>
+                Secret Santas have been drawn, and your wishlist is still empty! Add a few gift ideas below so your
+                Secret Santa knows what to get you.
+              </div>
               <label class="field">
                 <span>Your Gift Wishlist (Optional)</span>
-                <textarea
-                  id="me-wishlist"
-                  rows="3"
-                  maxlength="600"
-                  placeholder="Enter your gift wishlist..."
-                ></textarea>
+                <textarea id="me-wishlist" rows="5" maxlength="600"
+                  placeholder="Enter your gift wishlist..."></textarea>
+                <span class="field-hint">Only visible to your assigned Secret Santa once Secret Santas are drawn.</span>
               </label>
 
-              <div class="field">
-                <span>Switch Character</span>
-                <div id="me-character-grid" class="character-grid compact"></div>
-              </div>
-
-              <button type="submit" class="btn btn-secondary">💾 Save Profile &amp; Partner</button>
+              <button type="submit" class="btn btn-secondary">Save Wishlist</button>
             </form>
           </section>
         </div>
 
-        <!-- Right Column: Readiness + Draw + Roster -->
+        <!-- Right Column: Admin Lock / Reveal + Roster -->
         <div class="stack-lg">
-          <!-- Draw Action Card -->
+          <!-- Draw / Lock Action Card -->
           <section class="card card-gold draw-card">
             <div class="draw-header">
               <div>
-                <h2>🎁 The Secret Santa Draw</h2>
-                <p id="readiness-message" class="muted">Checking group readiness...</p>
+                <h2 class="heading-with-icon">
+                  <span class="emoji-icon emoji-icon--heading" data-emoji="🎁" data-fallback="DRAW"
+                    aria-hidden="true">🎁</span>
+                  <span>The Secret Santa Draw</span>
+                </h2>
+                <p id="draw-status-message" class="muted">Loading room status...</p>
               </div>
-              <div id="readiness-counter" class="counter-badge">0 / 0</div>
             </div>
 
             <div class="draw-actions">
-              <button type="button" id="draw-btn" class="btn btn-draw btn-lg" disabled>
-                🎁 DRAW MY SECRET SANTA!
+              <button type="button" id="draw-btn" class="btn btn-draw btn-lg" hidden disabled>
+                DRAW SECRET SANTAS!
               </button>
-              <p id="draw-hint" class="muted small">
-                Log in or sign up on the left, then click once everyone is registered and partners are designated.
-              </p>
+              <p id="draw-hint" class="muted small"></p>
             </div>
           </section>
 
           <!-- Participants Roster -->
           <section class="card">
             <div class="roster-header">
-              <h3>👥 Registered Squad (<span id="participant-count">0</span>)</h3>
+              <h3 class="heading-with-icon">
+                <span class="emoji-icon emoji-icon--heading" data-emoji="🎅" data-fallback="SANTA"
+                  aria-hidden="true">🎅</span>
+                <span>Registered Santas (<span id="participant-count">0</span>)</span>
+              </h3>
+              <p id="roster-exclusion-hint" class="muted small" hidden></p>
             </div>
             <ul id="participants-list" class="participants-list"></ul>
           </section>
@@ -258,6 +278,8 @@
       </div>
     </section>
   </main>
+
+  <footer id="room-footer" class="footer" hidden></footer>
 
   <!-- Native Accessible Reveal Modal -->
   <dialog id="reveal-dialog" class="reveal-dialog">
@@ -268,20 +290,24 @@
       <div class="reveal-card">
         <div id="reveal-avatar" class="reveal-avatar"></div>
         <h3 id="reveal-name" class="reveal-name"></h3>
-        <div id="reveal-character" class="character-tag"></div>
       </div>
       <div class="reveal-wishlist-box">
-        <h4>📝 Their Wishlist</h4>
+        <h4 class="heading-with-icon">
+          <span class="emoji-icon emoji-icon--inline" data-emoji="🧦" data-fallback="WISH" aria-hidden="true">🧦</span>
+          <span>Their Wishlist</span>
+        </h4>
         <p id="reveal-wishlist"></p>
+        <button type="button" id="nudge-wishlist-btn" class="btn btn-outline btn-sm nudge-btn" hidden>
+          Nudge Them to Add a Wishlist
+        </button>
       </div>
       <button type="button" id="done-reveal-btn" class="btn btn-primary btn-lg" data-text="revealDone">
-        🤫 Got It! (Keep It Secret)
+        Got It! (Keep It Secret)
       </button>
     </div>
   </dialog>
 
-  <div id="float-stage" class="float-stage" aria-hidden="true"></div>
-
   <script type="module" src="/app.js"></script>
 </body>
+
 </html>

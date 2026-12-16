@@ -1,139 +1,132 @@
 # 🎅 Secret Santa
 
-**Run your family's or office's Secret Santa in two minutes, on a site you own, with characters you make.**
+**Run your family's or office's Secret Santa in two minutes, on a server you control.**
 
-Make a room and drop the link in the group chat. Everyone joins with their name, a secret PIN and a character. When the last person is in, one tap does the draw. Couples never get each other, nobody gets themselves, and each person only ever sees their own match and that person's wishlist.
+Create a room (with a custom or random room code) and drop the link in the group chat. The first person to join becomes the room admin. Everyone signs up with their name, a secret PIN, a holiday icon, and a private wishlist, and can click `🚫` next to up to 3 people (family, partners, etc.) they shouldn't draw. When everyone is in, the admin draws Secret Santas — exclusions are respected, nobody gets themselves, and each person only ever sees their own match and that person's private wishlist.
 
-No sign-ups, no ads, no one else's servers holding your group's names.
+![Admin view inside a Secret Santa room](docs/screenshots/admin-signed-in.png)
 
-**[Try The Live Demo →](https://secretsanta.mvci.holdings)**
-
-![A room using the Italian Brainrot character pack](docs/screenshots/brainrot-2-room.webp)
-
-| The reveal | Make it yours: the built-in emoji characters |
+| The reveal | Signing up with Christmas icons |
 |---|---|
-| ![The reveal screen](docs/screenshots/brainrot-3-reveal.webp) | ![Signing up with the starter emoji characters](docs/screenshots/starter-4-signup.webp) |
+| ![The reveal modal](docs/screenshots/secret-santa-modal.png) | ![Signing up for a room](docs/screenshots/user-signup.png) |
+| **Home page** | **Participant view** |
+| ![Home page](docs/screenshots/home.png) | ![Participant view inside a room](docs/screenshots/user-logged-in.png) |
 
 ## Features
 
-- **No accounts.** People join with a name and a PIN. The PIN is stored hashed, and it stops anyone from peeking at someone else's draw.
-- **Couples are kept apart.** Each person can name a partner, and partners never draw each other. Everyone else ticks "Solo".
-- **Wishlists.** Everyone can add or edit a wishlist, and their Secret Santa sees it in the reveal.
-- **A fair draw.** Every rule is respected, and the draw is saved in one go. Nobody can redo it until they get the person they wanted.
-- **Your own characters.** It comes with 8 emoji characters that need no images, plus the Italian Brainrot cast as an example. Swap in your family's faces or your office's in-jokes in a few minutes.
-- **Costs nothing to run.** The whole app, including the database, fits in a free hosting tier (see [Hosting](#hosting)).
+- **No accounts.** People sign up with a name and a PIN (hashed with random-salted `scrypt`). Returning users just tap their name from the list and enter their PIN.
+- **Admin controls.** The first registered user in a room is the admin — they can inspect (`🔍`) or remove other users' exclusions, remove participants before Secret Santas are drawn, generate 24-hour one-time PIN reset links (before or after), and trigger the draw when ready.
+- **Family & partner exclusions.** Click `🚫` next to anyone in the roster to exclude them so you won't draw them (configurable `MAX_EXCLUSIONS`, default 3 per person — opt-in per participant).
+- **Private wishlists & anonymous nudges.** Wishlists are never shown publicly — only your assigned Secret Santa sees yours once Secret Santas are drawn, and they can send an anonymous nudge if your wishlist is still blank.
+- **Christmas emoji icons** selectable at signup, with username-hashed accent colors and automatic text fallbacks on devices without emoji support.
+- **Light & dark mode.** Follows your system theme by default with a top-right toggle.
+- **Self-hosted & lightweight.** Runs locally with Node.js + Fastify + SQLite (or in Docker / Unraid) with zero external services.
 
-## Set It Up With Claude Code
+## Configuration (`.env`)
 
-This repo comes with a [Claude Code](https://claude.com/claude-code) skill, [`secret-santa`](.claude/skills/secret-santa/SKILL.md), that knows how to deploy, customize and fix this app. Open the folder in Claude Code and ask something like:
-
-- "Deploy this to my Cloudflare account"
-- "Call it The Smith Family Secret Santa and make a pack with our dogs as the characters"
-- "Put it on santa.example.com"
-
-It walks through the login, deploys, checks the live site with a smoke test, and handles the common errors for you.
-
-## Make It Yours
-
-### Name And Text
-
-Open **`santa.config.js`**. It's the one file most people need to edit:
-
-```js
-export default {
-  pack: 'starter',
-  text: {
-    siteName: 'The Smith Family Secret Santa',
-    heroBadge: '🎄 Christmas 2026 🎄',
-    revealKicker: '🎄 The Elves Have Spoken! 🎄',
-  }
-};
-```
-
-Every text key you can change, with its default, is listed in `DEFAULT_TEXT` in [`src/config.js`](src/config.js).
-
-### Characters
-
-The characters live in **packs** in the `characters/` folder:
-
-- **`starter`** (the default) has 8 emoji characters and needs no images.
-- **`brainrot`** is the original Italian Brainrot cast, with pictures.
-
-To switch packs, change `pack` in `santa.config.js`. To add your own characters or a whole new pack, follow the **[character guide](docs/CHARACTERS.md)**. It takes about five minutes.
-
-> **Pick your pack before you share room links.** People's chosen characters are saved by id, so switching packs after people join resets them to the first character.
-
-## Hosting
-
-The app is a Cloudflare Worker: plain HTML, CSS and JS for the front end, a small API, and a SQLite database in a [Durable Object](https://developers.cloudflare.com/durable-objects/). We built it this way because there's no server to manage and the whole thing fits in Cloudflare's free tier, database included. For reference, the free tier allows 100,000 requests a day and 5 GB of storage ([limits](https://developers.cloudflare.com/durable-objects/platform/limits/)), and a Secret Santa room takes up a few kilobytes.
-
-Every copy runs in **your own** Cloudflare account, with its own database. Nothing is shared with us or with anyone else who deploys it.
-
-### Deploy From The Command Line
-
-You need [Node.js](https://nodejs.org) 22.5 or newer and a free Cloudflare account.
+All site customization and server flags are loaded from `.env` via `dotenv` (through [`santa.config.js`](santa.config.js)) so personal info stays out of Git.
 
 ```bash
-git clone https://github.com/MapleBudget/secret-santa.git
-cd secret-santa
+cp .env.example .env
+```
+
+```dotenv
+PORT=8787
+DISABLE_NEW_ROOMS=false
+MAX_EXCLUSIONS=3
+SITE_NAME=The Smith Family Secret Santa
+REVEAL_KICKER=🎄 The Elves Have Spoken! 🎄
+```
+
+- Set `DISABLE_NEW_ROOMS=true` after creating your room to block creating additional rooms.
+- Set `MAX_EXCLUSIONS` (default `3`) to change how many exclusions each participant can add.
+- Every optional text override is listed in `DEFAULT_TEXT` in [`src/config.js`](src/config.js) and [`.env.example`](.env.example).
+
+## Run Locally
+
+Requires [Node.js](https://nodejs.org) 26 or newer.
+
+```bash
 npm install
-npx wrangler login     # Opens your browser once to connect your Cloudflare account
-npm run deploy
+cp .env.example .env   # Optional
+npm run server         # Runs Fastify + static files at http://localhost:8787
 ```
 
-Wrangler prints your site's link (`secret-santa.<you>.workers.dev`) when it's done. You don't need to create a database or set a secret; both are set up on the first run.
-
-To use your own domain, uncomment the `[[routes]]` block at the bottom of `wrangler.toml`.
-
-### Or Deploy In One Click
-
-If you'd rather not use the command line, this copies the repo to your GitHub and deploys it to your Cloudflare account:
-
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/MapleBudget/secret-santa)
-
-## Run It On Your Computer
+Other scripts:
 
 ```bash
-npm run dev:local      # Plain Node, no Cloudflare login needed: http://localhost:8787
-npm run dev            # The real Cloudflare runtime, locally: http://localhost:8787
-npm test               # Checks your characters, then runs the tests
+npm start                                       # Same as npm run server
+npm run dev                                     # Runs with node --watch for auto-restart on server edits
+npm test                                        # Runs unit and API tests
+npm run smoke -- http://localhost:8787 --full   # End-to-end smoke test
+npm run docker -- <registry> <tag>              # Build, tag, and push Docker image to your registry
 ```
+
+The SQLite database is created automatically at `DB_PATH` (default `./santa.db` at the repo root, gitignored; overridden to `/data/santa.db` in Docker).
+
+## Run With Docker / Unraid
+
+### Build & Push To A Private Registry
+
+```bash
+npm run docker -- registry:5000 1.0.0
+```
+
+This runs [`docker.sh`](docker.sh) to build `secret-santa:<tag>`, tag it as `<registry>/secret-santa:<tag>`, and push it to your registry.
+
+### Docker Compose (with Cloudflare Tunnel)
+
+Pull the image you pushed with `npm run docker` and run it with a host bind mount (`./data` by default) and an internal `cloudflared` tunnel (no host ports exposed) — all variables in [`docker-compose.yml`](docker-compose.yml) read from host environment variables with sensible defaults:
+
+```bash
+REGISTRY=registry:5000 IMAGE_TAG=1.0.0 TUNNEL_TOKEN=<your-cloudflare-tunnel-token> docker compose up -d
+```
+
+In your Cloudflare Zero Trust tunnel settings, point your Public Hostname service URL to `http://secret-santa:8787`.
+
+On Unraid (or any custom host path), set `REGISTRY`, `IMAGE_TAG`, `DATA_DIR`, `TUNNEL_TOKEN`, and any other overrides in your host/Compose environment (for example `DATA_DIR=/mnt/user/appdata/secret-santa`; `PUID`/`PGID` default to Unraid's `99:100`).
+
+### Direct `docker run`
+
+```bash
+docker build -t secret-santa .
+docker run -d \
+  --name secret-santa \
+  -p 8787:8787 \
+  -e PUID=99 \
+  -e PGID=100 \
+  --env-file .env \
+  -v /mnt/user/appdata/secret-santa:/data \
+  secret-santa
+```
+
+Health check endpoint: `GET /healthz`.
 
 ## How It Works
 
 | Part | File |
 |---|---|
-| API (rooms, joining, PINs, the draw) | [`src/worker.js`](src/worker.js) |
-| The draw (a constrained derangement solver) | [`src/solver.js`](src/solver.js) |
-| Database (a SQLite Durable Object, made on first use) | [`src/entry.js`](src/entry.js), [`schema.sql`](schema.sql) |
-| Packs and site text | [`characters/`](characters), [`santa.config.js`](santa.config.js), [`src/config.js`](src/config.js) |
+| Server entrypoint & lifecycle | [`src/server.js`](src/server.js) |
+| Fastify API & static file serving | [`src/app.js`](src/app.js) |
+| SQLite database (`node:sqlite`) | [`src/db.js`](src/db.js), [`schema.sql`](schema.sql) |
+| The draw (constrained derangement solver) | [`src/solver.js`](src/solver.js) |
+| Built-in Christmas icon set | [`src/icons.js`](src/icons.js) |
+| `.env`-backed site text | [`santa.config.js`](santa.config.js), [`src/config.js`](src/config.js) |
 | Front end (plain HTML, CSS and JS, no build step) | [`public/`](public) |
+| Containerization | [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`docker.sh`](docker.sh) |
 
-## Privacy
+## Fork & Changes
 
-- PINs are stored as SHA-256 hashes, never in plain text.
-- The API never sends anyone's match to anyone else, and the room page doesn't include matches.
-- There are no analytics, no cookies and no third-party scripts apart from Google Fonts.
-- Login tokens are signed with a random key that's generated the first time the app runs and kept in your database. If you prefer to set it yourself, run `npx wrangler secret put SESSION_SECRET`.
+Forked from [MapleBudget/secret-santa](https://github.com/MapleBudget/secret-santa). Key changes in this fork:
 
-## FAQ
-
-**Can someone see who they're not supposed to see?** Only if they know that person's PIN. Every match is checked against the logged-in person's token on the server.
-
-**Someone forgot their PIN.** PINs can't be recovered, since only the hash is stored. Before the draw, they can join again under a slightly different name. There's no admin reset, which keeps the draw private, even from whoever hosts it.
-
-**Can we redo the draw?** No. Once it's drawn it's locked, so nobody can reroll until they get the person they wanted. To start over, make a new room.
-
-**How many people can join?** There's no hard limit. The draw needs at least 3 people, and it tells you if the partner rules make a draw impossible.
-
-## Contributing
-
-Bug fixes and new character packs are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Credits
-
-Created by [Harry Brown](https://github.com/harryrbrown) as the [Italian Brainrot Secret Santa](https://github.com/harryrbrown/italian-brainrot-secret-santa). Made open source and configurable by [Nelson Lee](https://github.com/NelsonLee-Code).
+- **Self-hosted Node.js + Fastify + SQLite:** Removed Cloudflare Workers / Wrangler / Durable Objects in favor of a standalone Fastify server (`src/app.js`, `src/server.js`) with filesystem SQLite (`node:sqlite`), `Dockerfile`, `docker-entrypoint.sh` (`PUID`/`PGID`), `docker.sh`, and a `docker-compose.yml` setup with `cloudflared`.
+- **`.env` configuration:** Loaded site customization via `dotenv` so personal details stay out of Git, and added `DISABLE_NEW_ROOMS` and `MAX_EXCLUSIONS` env flags.
+- **Admin role & controls:** First user to join a room becomes admin; only the admin can trigger the draw (with confirmation), remove participants before the draw, inspect/remove other users' exclusions, and generate 24-hour one-time PIN reset links. Removed the `1/X Ready` / solo-confirmation workflow.
+- **1-way family exclusions & bottleneck detection:** Replaced the single partner dropdown with per-user clickable `🚫` exclusions (configurable cap, default 3), Hall's Marriage Theorem bottleneck detection identifying overly-restricted users, and post-draw transactional integrity verification before SQLite commit.
+- **Private wishlists & nudges:** Made wishlists private to each participant's Secret Santa after drawing, added blank-wishlist warnings, and added an anonymous wishlist nudge button in the reveal modal.
+- **Auth & security:** Replaced username-derived SHA-256 PIN hashing with per-row random-salted `scrypt` (`3–20` char PINs), HMAC-SHA256 session tokens, and a Returning User participant picker (PIN-only login).
+- **UI & theme:** Replaced character packs and audio/jingle features with 15 built-in Christmas emoji icons (with username+icon hashed accent colors and text fallbacks), custom room codes, an icy snowy blue/white theme with red/green accents, and system-default dark mode with a top-right toggle.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — preserves the original copyright and license notice from [MapleBudget/secret-santa](https://github.com/MapleBudget/secret-santa).

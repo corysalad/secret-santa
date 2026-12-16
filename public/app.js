@@ -3,24 +3,139 @@ const state = {
   characterMap: {},
   room: null,
   participants: [],
-  readiness: { ready: false, reason: '' },
+  lockStatus: { can_lock: false, reason: '' },
+  maxExclusions: 3,
   me: null,
   token: null,
   selectedSignupChar: null,
-  selectedMeChar: null,
-  voiceLang: 'en-US'
+  selectedLoginParticipantId: null,
+  inspectedParticipantId: null,
+  pendingReset: null // { token, participant }
 };
 
-// Renders A Character's Picture: Its Image If It Has One, Otherwise Its Emoji On Its Accent Colour
-function avatarHtml(char) {
-  const style = `--accent: ${escapeHtml(char.accent || '#b91c1c')}`;
-  if (char.image) {
-    return `<span class="avatar" style="${style}"><img src="${escapeHtml(char.image)}" alt="${escapeHtml(char.name)}" /></span>`;
-  }
-  return `<span class="avatar avatar-emoji" style="${style}" role="img" aria-label="${escapeHtml(char.name)}">${escapeHtml(char.emoji || char.badge || '🎁')}</span>`;
+// Detects whether the current browser/device renders a given emoji glyph (vs missing/tofu).
+const emojiSupportCache = new Map();
+let tofuSignature = null;
+
+function renderGlyphPixels(glyph) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 24;
+  canvas.height = 24;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.font = '18px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif';
+  ctx.clearRect(0, 0, 24, 24);
+  ctx.fillText(glyph, 12, 13);
+  return ctx.getImageData(0, 0, 24, 24).data;
 }
 
-// Fills Every [data-text] And [data-placeholder] Element From The Site Text In santa.config.js And The Pack
+function pixelsEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function supportsEmoji(emoji) {
+  if (!emoji) return false;
+  if (emojiSupportCache.has(emoji)) return emojiSupportCache.get(emoji);
+  try {
+    const data = renderGlyphPixels(emoji);
+    if (!data) {
+      emojiSupportCache.set(emoji, true);
+      return true;
+    }
+    let hasVisiblePixels = false;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] > 0) {
+        hasVisiblePixels = true;
+        break;
+      }
+    }
+    if (!hasVisiblePixels) {
+      emojiSupportCache.set(emoji, false);
+      return false;
+    }
+    if (tofuSignature === null) {
+      tofuSignature = renderGlyphPixels('\uFFFD');
+    }
+    const supported = !pixelsEqual(data, tofuSignature);
+    emojiSupportCache.set(emoji, supported);
+    return supported;
+  } catch {
+    emojiSupportCache.set(emoji, true);
+    return true;
+  }
+}
+
+function fallbackTextFor(char) {
+  if (char.fallback) return char.fallback;
+  return (char.name || 'X')
+    .split(/\s+/)
+    .map((w) => w[0] || '')
+    .join('')
+    .slice(0, 4)
+    .toUpperCase();
+}
+
+function emojiIconHtml(emoji, label, fallback, extraClass = 'emoji-icon--inline') {
+  const ok = supportsEmoji(emoji);
+  const content = ok ? emoji : fallback;
+  const fallbackClass = ok ? '' : ' is-fallback';
+  return `<span class="emoji-icon ${extraClass}${fallbackClass}" role="img" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" data-emoji="${escapeHtml(emoji)}" data-fallback="${escapeHtml(fallback)}">${escapeHtml(content)}</span>`;
+}
+
+function upgradeStaticEmojiIcons() {
+  for (const el of document.querySelectorAll('.emoji-icon[data-emoji][data-fallback]')) {
+    const emoji = el.dataset.emoji;
+    const fallback = el.dataset.fallback;
+    if (!supportsEmoji(emoji)) {
+      el.textContent = fallback;
+      el.classList.add('is-fallback');
+    }
+  }
+}
+
+// Generates a deterministic, high-contrast HSL accent color from a username (FNV-1a hash)
+function accentFromString(input) {
+  const normalized = String(input || '').trim().toLowerCase();
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const unsigned = hash >>> 0;
+  const h = unsigned % 360;
+  const s = 60 + (((unsigned >>> 8) & 0xff) % 18); // 60%–77%
+  const l = 32 + (((unsigned >>> 16) & 0xff) % 14); // 32%–45%
+  return `hsl(${h} ${s}% ${l}%)`;
+}
+
+// Renders A Holiday Icon Tile With Scaled Christmas Emoji, Username+Icon Hashed Accent, And Text Fallback
+// Pass accentSeed = null to render a neutral icon tile (used in the signup picker).
+function avatarHtml(char, accentSeed = '') {
+  const emoji = char.badge || '🎁';
+  const fallback = fallbackTextFor(char);
+  const ok = supportsEmoji(emoji);
+  const content = ok ? emoji : fallback;
+  const fallbackClass = ok ? '' : ' is-fallback';
+  const fallbackScale = Math.max(0.14, Math.min(0.24, 1.05 / Math.max(fallback.length, 4))).toFixed(3);
+  if (accentSeed === null) {
+    const style = `--fallback-scale: ${fallbackScale}`;
+    return `<span class="avatar avatar-emoji avatar-neutral emoji-icon${fallbackClass}" style="${style}" role="img" aria-label="${escapeHtml(char.name)}" title="${escapeHtml(char.name)}" data-emoji="${escapeHtml(emoji)}" data-fallback="${escapeHtml(fallback)}">${escapeHtml(content)}</span>`;
+  }
+  const trimmedSeed = String(accentSeed || '').trim().toLowerCase();
+  const iconKey = char.id || char.name || '';
+  const hashKey = trimmedSeed ? `${trimmedSeed}::${iconKey}` : iconKey;
+  const accent = accentFromString(hashKey);
+  const style = `--accent: ${escapeHtml(accent)}; --fallback-scale: ${fallbackScale}`;
+  return `<span class="avatar avatar-emoji emoji-icon${fallbackClass}" style="${style}" role="img" aria-label="${escapeHtml(char.name)}" title="${escapeHtml(char.name)}" data-emoji="${escapeHtml(emoji)}" data-fallback="${escapeHtml(fallback)}">${escapeHtml(content)}</span>`;
+}
+
+// Fills Every [data-text] And [data-placeholder] Element From Site Text Config
 function applySiteText(text) {
   for (const el of document.querySelectorAll('[data-text]')) {
     const value = text[el.dataset.text];
@@ -35,18 +150,19 @@ function applySiteText(text) {
 
 const els = {
   toast: document.getElementById('toast'),
-  jingleToggleBtn: document.getElementById('jingle-toggle-btn'),
-  floatStage: document.getElementById('float-stage'),
-  castStrip: document.getElementById('cast-strip'),
+  themeToggleBtn: document.getElementById('theme-toggle-btn'),
   landingView: document.getElementById('landing-view'),
+  createRoomCard: document.getElementById('create-room-card'),
+  createRoomDisabledNotice: document.getElementById('create-room-disabled-notice'),
   roomView: document.getElementById('room-view'),
   createRoomForm: document.getElementById('create-room-form'),
   createRoomName: document.getElementById('create-room-name'),
+  createRoomCode: document.getElementById('create-room-code'),
   createRoomBudget: document.getElementById('create-room-budget'),
   joinRoomForm: document.getElementById('join-room-form'),
   joinRoomCode: document.getElementById('join-room-code'),
 
-  roomCodePill: document.getElementById('room-code-pill'),
+  roomBanner: document.getElementById('room-banner'),
   roomStatusPill: document.getElementById('room-status-pill'),
   roomBudgetPill: document.getElementById('room-budget-pill'),
   roomTitle: document.getElementById('room-title'),
@@ -55,6 +171,12 @@ const els = {
   leaveRoomBtn: document.getElementById('leave-room-btn'),
 
   authCard: document.getElementById('auth-card'),
+  firstUserAdminNotice: document.getElementById('first-user-admin-notice'),
+  resetPinCard: document.getElementById('reset-pin-card'),
+  resetPinSubtitle: document.getElementById('reset-pin-subtitle'),
+  resetPinForm: document.getElementById('reset-pin-form'),
+  resetPinInput: document.getElementById('reset-pin-input'),
+  cancelResetPinBtn: document.getElementById('cancel-reset-pin-btn'),
   tabSignup: document.getElementById('tab-signup'),
   tabLogin: document.getElementById('tab-login'),
   signupForm: document.getElementById('signup-form'),
@@ -62,41 +184,71 @@ const els = {
   signupPin: document.getElementById('signup-pin'),
   signupCharGrid: document.getElementById('signup-character-grid'),
   signupWishlist: document.getElementById('signup-wishlist'),
-  signupPartner: document.getElementById('signup-partner'),
-  signupSolo: document.getElementById('signup-solo'),
 
   loginForm: document.getElementById('login-form'),
-  loginName: document.getElementById('login-name'),
+  loginParticipantList: document.getElementById('login-participant-list'),
   loginPin: document.getElementById('login-pin'),
+  loginSubmitBtn: document.getElementById('login-submit-btn'),
 
   profileCard: document.getElementById('profile-card'),
   meAvatar: document.getElementById('me-avatar'),
   meName: document.getElementById('me-name'),
-  meCharLabel: document.getElementById('me-character-label'),
+  meBadges: document.getElementById('me-badges'),
+  meAdminBadge: document.getElementById('me-admin-badge'),
   logoutBtn: document.getElementById('logout-btn'),
   updateProfileForm: document.getElementById('update-profile-form'),
-  mePartnerSection: document.getElementById('me-partner-section'),
-  mePartnerStatus: document.getElementById('me-partner-status'),
-  mePartnerSelect: document.getElementById('me-partner-select'),
-  meSoloCheckbox: document.getElementById('me-solo-checkbox'),
+  meNudgeNotice: document.getElementById('me-nudge-notice'),
+  meWishlistWarning: document.getElementById('me-wishlist-warning'),
   meWishlist: document.getElementById('me-wishlist'),
-  meCharGrid: document.getElementById('me-character-grid'),
 
-  readinessMessage: document.getElementById('readiness-message'),
-  readinessCounter: document.getElementById('readiness-counter'),
+  drawStatusMessage: document.getElementById('draw-status-message'),
   drawBtn: document.getElementById('draw-btn'),
   drawHint: document.getElementById('draw-hint'),
   participantCount: document.getElementById('participant-count'),
+  rosterExclusionHint: document.getElementById('roster-exclusion-hint'),
   participantsList: document.getElementById('participants-list'),
+  roomFooter: document.getElementById('room-footer'),
 
   revealDialog: document.getElementById('reveal-dialog'),
   closeRevealBtn: document.getElementById('close-reveal-btn'),
   doneRevealBtn: document.getElementById('done-reveal-btn'),
   revealAvatar: document.getElementById('reveal-avatar'),
   revealName: document.getElementById('reveal-name'),
-  revealCharacter: document.getElementById('reveal-character'),
-  revealWishlist: document.getElementById('reveal-wishlist')
+  revealWishlist: document.getElementById('reveal-wishlist'),
+  nudgeWishlistBtn: document.getElementById('nudge-wishlist-btn')
 };
+
+const THEME_KEY = 'santa_theme';
+const darkMediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+function isDarkMode() {
+  const explicit = document.documentElement.dataset.theme;
+  if (explicit === 'dark') return true;
+  if (explicit === 'light') return false;
+  return darkMediaQuery.matches;
+}
+
+function updateThemeToggle() {
+  if (!els.themeToggleBtn) return;
+  const dark = isDarkMode();
+  els.themeToggleBtn.innerHTML = dark
+    ? emojiIconHtml('☀️', 'Switch to light mode', 'LIGHT', 'emoji-icon--inline')
+    : emojiIconHtml('🌙', 'Switch to dark mode', 'DARK', 'emoji-icon--inline');
+  els.themeToggleBtn.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+  els.themeToggleBtn.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+  els.themeToggleBtn.setAttribute('aria-pressed', String(dark));
+}
+
+function toggleTheme() {
+  const next = isDarkMode() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch {
+    // ignore storage errors
+  }
+  updateThemeToggle();
+}
 
 let toastTimer = null;
 function showToast(message, type = 'info') {
@@ -114,7 +266,7 @@ async function api(path, options = {}) {
   if (options.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  if (state.token) {
+  if (state.token && !headers['Authorization']) {
     headers['Authorization'] = `Bearer ${state.token}`;
   }
   const res = await fetch(path, { ...options, headers });
@@ -127,9 +279,7 @@ async function api(path, options = {}) {
 
 function getSavedSession(roomCode) {
   try {
-    const raw =
-      localStorage.getItem(`santa_${roomCode}`) ||
-      localStorage.getItem(`brainrot_santa_${roomCode}`); // Sessions Saved Before The Rename
+    const raw = localStorage.getItem(`santa_${roomCode}`);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -150,175 +300,8 @@ function saveSession(roomCode, participantId, token) {
 function clearSession(roomCode) {
   try {
     localStorage.removeItem(`santa_${roomCode}`);
-    localStorage.removeItem(`brainrot_santa_${roomCode}`);
   } catch {
     // ignore
-  }
-}
-
-const JINGLE_PREF_KEY = 'gossip_santa_jingle';
-
-const jinglePlayer = {
-  ctx: null,
-  timer: null,
-  playing: false,
-  step: 0,
-  // Light music-box "Jingle Bells" melody: [freqHz, durationBeats]
-  melody: [
-    [659.25, 1], [659.25, 1], [659.25, 2],
-    [659.25, 1], [659.25, 1], [659.25, 2],
-    [659.25, 1], [783.99, 1], [523.25, 1.5], [587.33, 0.5], [659.25, 4],
-    [698.46, 1], [698.46, 1], [698.46, 1.5], [698.46, 0.5],
-    [698.46, 1], [659.25, 1], [659.25, 1], [659.25, 0.5], [659.25, 0.5],
-    [659.25, 1], [587.33, 1], [587.33, 1], [659.25, 1], [587.33, 2], [783.99, 2],
-    [0, 1]
-  ],
-  playNote(freq, durationSec) {
-    if (!this.ctx || freq <= 0) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const shimmer = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now);
-    shimmer.type = 'triangle';
-    shimmer.frequency.setValueAtTime(freq * 2, now);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.045, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(0.18, durationSec * 0.95));
-
-    const shimmerGain = this.ctx.createGain();
-    shimmerGain.gain.setValueAtTime(0.15, now);
-
-    osc.connect(gain);
-    shimmer.connect(shimmerGain);
-    shimmerGain.connect(gain);
-    gain.connect(this.ctx.destination);
-
-    osc.start(now);
-    shimmer.start(now);
-    osc.stop(now + durationSec);
-    shimmer.stop(now + durationSec);
-  },
-  scheduleNext() {
-    if (!this.playing) return;
-    const [freq, beats] = this.melody[this.step % this.melody.length];
-    this.step++;
-    const beatMs = 290;
-    const durationMs = beats * beatMs;
-    this.playNote(freq, durationMs / 1000);
-    this.timer = setTimeout(() => this.scheduleNext(), durationMs);
-  },
-  start() {
-    if (this.playing) return;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!this.ctx) {
-      this.ctx = new AudioCtx();
-    }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
-    }
-    this.playing = true;
-    this.updateButton();
-    this.scheduleNext();
-  },
-  stop() {
-    this.playing = false;
-    clearTimeout(this.timer);
-    this.timer = null;
-    this.updateButton();
-  },
-  toggle() {
-    if (this.playing) {
-      this.stop();
-      localStorage.setItem(JINGLE_PREF_KEY, 'off');
-    } else {
-      localStorage.setItem(JINGLE_PREF_KEY, 'on');
-      this.start();
-    }
-  },
-  updateButton() {
-    if (!els.jingleToggleBtn) return;
-    els.jingleToggleBtn.textContent = this.playing ? '🔊 Jingle: ON' : '🔔 Jingle: OFF';
-    els.jingleToggleBtn.setAttribute('aria-pressed', String(this.playing));
-    els.jingleToggleBtn.classList.toggle('is-playing', this.playing);
-  }
-};
-
-function spawnFestiveFloaters(char) {
-  if (!els.floatStage) return;
-  const ornaments = ['❄️', '🎄', '✨', '🎁', '🔔'];
-  const count = 7;
-
-  for (let i = 0; i < count; i++) {
-    const floater = document.createElement('div');
-    floater.className = 'floater';
-
-    const startX = 8 + Math.random() * 84;
-    const sway = (Math.random() > 0.5 ? 1 : -1) * (24 + Math.random() * 44);
-    const duration = 2.8 + Math.random() * 1.4;
-    const size = 56 + Math.round(Math.random() * 34);
-    const delay = i * 95;
-    const ornament = ornaments[i % ornaments.length];
-
-    floater.style.setProperty('--start-x', `${startX}%`);
-    floater.style.setProperty('--sway', `${sway}px`);
-    floater.style.setProperty('--duration', `${duration}s`);
-    floater.style.setProperty('--size', `${size}px`);
-    floater.style.animationDelay = `${delay}ms`;
-
-    floater.innerHTML = `
-      <span class="floater-sparkle">${ornament}</span>
-      ${avatarHtml(char)}
-    `;
-
-    els.floatStage.appendChild(floater);
-    setTimeout(() => floater.remove(), duration * 1000 + delay + 150);
-  }
-}
-
-function speakCharacterName(char) {
-  if (!('speechSynthesis' in window)) return;
-  try {
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(char.name);
-    const voices = window.speechSynthesis.getVoices();
-    // Read The Name In The Pack's Language (For Example it-IT For The Italian Brainrot Pack)
-    const lang = state.voiceLang.toLowerCase();
-    const voice =
-      voices.find((v) => v.lang.toLowerCase() === lang) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith(lang.slice(0, 2)));
-    if (voice) {
-      utter.voice = voice;
-      utter.lang = voice.lang;
-    } else {
-      utter.lang = state.voiceLang;
-    }
-    utter.rate = 0.95;
-    utter.pitch = 0.85;
-    utter.volume = 0.9;
-    window.speechSynthesis.speak(utter);
-  } catch {
-    // Ignore speech synthesis errors on unsupported browsers
-  }
-}
-
-function renderCastMarquee() {
-  els.castStrip.innerHTML = '';
-  for (const char of state.characters) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'cast-chip';
-    btn.setAttribute('aria-label', char.name);
-    btn.innerHTML = avatarHtml(char);
-    btn.addEventListener('click', () => {
-      spawnFestiveFloaters(char);
-      speakCharacterName(char);
-    });
-    els.castStrip.appendChild(btn);
   }
 }
 
@@ -329,7 +312,7 @@ function renderCharacterPicker(container, selectedId, onSelect) {
     btn.type = 'button';
     btn.className = `char-option ${char.id === selectedId ? 'selected' : ''}`;
     btn.innerHTML = `
-      ${avatarHtml(char)}
+      ${avatarHtml(char, null)}
       <span>${escapeHtml(char.name)}</span>
     `;
     btn.addEventListener('click', () => {
@@ -340,90 +323,106 @@ function renderCharacterPicker(container, selectedId, onSelect) {
   }
 }
 
-function populatePartnerSelect(selectEl, excludeId = null, currentPartnerId = null) {
-  selectEl.innerHTML = '';
-  const defaultOpt = document.createElement('option');
-  defaultOpt.value = '';
-  defaultOpt.textContent = excludeId
-    ? '-- No partner selected --'
-    : '-- Decide later (once partner signs up) --';
-  selectEl.appendChild(defaultOpt);
+function renderLoginParticipantList() {
+  els.loginParticipantList.innerHTML = '';
+
+  if (state.participants.length === 0) {
+    state.selectedLoginParticipantId = null;
+    els.loginParticipantList.innerHTML =
+      '<div class="login-participant-empty">No participants yet — use the Sign Up tab to join first!</div>';
+    els.loginSubmitBtn.disabled = true;
+    return;
+  }
+
+  // Keep existing selection if still in room, otherwise clear
+  if (!state.participants.some((p) => p.id === state.selectedLoginParticipantId)) {
+    state.selectedLoginParticipantId = null;
+  }
+
+  els.loginSubmitBtn.disabled = false;
 
   for (const p of state.participants) {
-    if (p.id === excludeId) continue;
-    const opt = document.createElement('option');
-    opt.value = String(p.id);
-    opt.textContent = `${p.name} (${state.characterMap[p.character_id]?.name || p.character_id})`;
-    if (currentPartnerId === p.id) {
-      opt.selected = true;
-    }
-    selectEl.appendChild(opt);
+    const char = state.characterMap[p.character_id] || state.characters[0];
+    const isSelected = state.selectedLoginParticipantId === p.id;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.role = 'radio';
+    btn.setAttribute('aria-checked', String(isSelected));
+    btn.className = `login-participant-btn ${isSelected ? 'selected' : ''}`;
+    const adminPill = p.is_admin
+      ? '<div class="participant-tags"><span class="pill pill-sm pill-admin">Admin</span></div>'
+      : '';
+    btn.innerHTML = `
+      ${avatarHtml(char, p.name)}
+      <div class="login-participant-meta">
+        <span>${escapeHtml(p.name)}</span>
+        ${adminPill}
+      </div>
+    `;
+    btn.addEventListener('click', () => {
+      state.selectedLoginParticipantId = p.id;
+      renderLoginParticipantList();
+      els.loginPin.focus();
+    });
+    els.loginParticipantList.appendChild(btn);
   }
 }
 
-function getParticipantName(id) {
-  return state.participants.find((p) => p.id === id)?.name || 'Unknown';
-}
-
 function renderRoom() {
-  const { room, participants, readiness, me } = state;
+  const { room, participants, lockStatus, me } = state;
   if (!room) return;
 
   els.landingView.hidden = true;
+  els.roomBanner.hidden = false;
   els.roomView.hidden = false;
 
-  els.roomCodePill.textContent = `CODE: ${room.code}`;
   els.roomTitle.textContent = room.name;
 
-  els.roomStatusPill.textContent = room.status === 'drawn' ? '🎄 DRAW COMPLETE' : '🟢 OPEN FOR SIGNUPS';
+  els.roomStatusPill.textContent =
+    room.status === 'drawn' ? 'SECRET SANTAS DRAWN' : 'OPEN FOR SIGNUPS';
   els.roomStatusPill.className = `pill ${room.status === 'drawn' ? 'pill-drawn' : 'pill-open'}`;
 
   if (room.budget) {
-    els.roomBudgetPill.textContent = `💰 Budget: ${room.budget}`;
+    els.roomBudgetPill.textContent = `Budget: ${room.budget}`;
     els.roomBudgetPill.hidden = false;
   } else {
     els.roomBudgetPill.hidden = true;
   }
 
-  // Auth vs Profile
-  if (me) {
+  // Reset PIN vs Auth vs Profile
+  if (state.pendingReset) {
+    els.resetPinCard.hidden = false;
+    els.authCard.hidden = true;
+    els.profileCard.hidden = true;
+    els.resetPinSubtitle.textContent = `Choose a new secret PIN for ${state.pendingReset.participant.name}. This link can only be used once.`;
+  } else if (me) {
+    els.resetPinCard.hidden = true;
     els.authCard.hidden = true;
     els.profileCard.hidden = false;
     const char = state.characterMap[me.character_id] || state.characters[0];
-    els.meAvatar.innerHTML = avatarHtml(char);
+    els.meAvatar.innerHTML = avatarHtml(char, me.name);
     els.meName.textContent = me.name;
-    els.meCharLabel.textContent = `${char.badge} ${char.name}`;
-    els.meWishlist.value = me.wishlist || '';
-    state.selectedMeChar = me.character_id;
-
-    renderCharacterPicker(els.meCharGrid, state.selectedMeChar, (id) => {
-      state.selectedMeChar = id;
-    });
-
-    const locked = room.status === 'drawn';
-    els.mePartnerSelect.disabled = locked;
-    els.meSoloCheckbox.disabled = locked;
-
-    populatePartnerSelect(els.mePartnerSelect, me.id, me.partner_id);
-    els.meSoloCheckbox.checked = Boolean(me.solo_confirmed);
-
-    const incomingPartner = participants.find((p) => p.partner_id === me.id);
-    if (me.partner_id) {
-      els.mePartnerStatus.textContent = `Excluded: ${getParticipantName(me.partner_id)}`;
-    } else if (incomingPartner) {
-      els.mePartnerStatus.textContent = `Linked by ${incomingPartner.name}`;
-    } else if (me.solo_confirmed) {
-      els.mePartnerStatus.textContent = 'Solo Confirmed';
+    if (me.is_admin) {
+      els.meAdminBadge.textContent = 'Admin';
+      els.meAdminBadge.hidden = false;
+      els.meBadges.hidden = false;
     } else {
-      els.mePartnerStatus.textContent = 'Needs Selection';
+      els.meAdminBadge.hidden = true;
+      els.meBadges.hidden = true;
     }
+    els.meWishlist.value = me.wishlist || '';
+    const needsWishlist = room.status === 'drawn' && !(me.wishlist || '').trim();
+    els.meNudgeNotice.hidden = !(needsWishlist && Boolean(me.wishlist_nudged_at));
+    els.meWishlistWarning.hidden = !needsWishlist;
   } else {
+    els.resetPinCard.hidden = true;
     els.authCard.hidden = false;
     els.profileCard.hidden = true;
-    populatePartnerSelect(els.signupPartner, null, null);
+    els.firstUserAdminNotice.hidden = !(participants.length === 0 && room.status === 'open');
     renderCharacterPicker(els.signupCharGrid, state.selectedSignupChar, (id) => {
       state.selectedSignupChar = id;
     });
+    renderLoginParticipantList();
 
     if (room.status === 'drawn') {
       els.tabSignup.disabled = true;
@@ -433,38 +432,78 @@ function renderRoom() {
     }
   }
 
-  // Readiness & Draw button
-  const readyCount = participants.filter(
-    (p) => p.partner_id != null || p.solo_confirmed
-  ).length;
-  els.readinessCounter.textContent = `${readyCount} / ${participants.length} Ready`;
+  // Admin Draw / Reveal Card
+  const admin = participants.find((p) => p.is_admin);
+  const adminLabel = admin ? admin.name : 'the room admin';
+
+  if (admin && !me?.is_admin) {
+    els.roomFooter.textContent = me
+      ? `Contact your room admin, ${admin.name}, if you have any questions or are running into a problem.`
+      : `Contact your room admin, ${admin.name}, if you have any questions or have forgotten your PIN.`;
+    els.roomFooter.hidden = false;
+  } else {
+    els.roomFooter.hidden = true;
+  }
 
   if (room.status === 'drawn') {
-    els.readinessMessage.textContent =
-      'The Secret Santa draw is complete! Log in as yourself and click below to reveal your match.';
-    els.drawBtn.textContent = '🎁 REVEAL MY SECRET SANTA!';
+    els.drawStatusMessage.textContent =
+      'Secret Santas have been drawn! Log in to reveal your match and their wishlist.';
+    els.drawBtn.hidden = false;
+    els.drawBtn.textContent = 'REVEAL MY SECRET SANTA!';
     els.drawBtn.disabled = !me;
     els.drawHint.textContent = me
       ? 'Click to see who you are buying a gift for (only visible to you).'
-      : 'Log in with your Name & PIN on the left to reveal your Secret Santa match.';
-  } else if (readiness.ready) {
-    els.readinessMessage.textContent =
-      'All participants are registered and partner exclusions are set! Ready to draw!';
-    els.drawBtn.textContent = '🎁 DRAW MY SECRET SANTA!';
-    els.drawBtn.disabled = !me;
-    els.drawHint.textContent = me
-      ? 'Clicking this locks the group, runs the exclusion-safe draw, and reveals your match!'
-      : 'Sign up or log in on the left to trigger the draw.';
+      : 'Select your name under Returning User and enter your PIN to reveal your match.';
+  } else if (me?.is_admin) {
+    els.drawBtn.hidden = false;
+    els.drawBtn.textContent = 'DRAW SECRET SANTAS!';
+    if (lockStatus.can_lock) {
+      els.drawStatusMessage.textContent =
+        'You are the room admin. Draw Secret Santas whenever everyone has joined.';
+      els.drawBtn.disabled = false;
+      els.drawHint.textContent =
+        'Drawing closes signups, assigns everyone a Secret Santa, and unlocks private wishlists for each match.';
+    } else {
+      if (lockStatus.blocked_names?.length) {
+        const heading = (lockStatus.reason || '').split('\n')[0] || 'Too many exclusions for:';
+        const items = lockStatus.blocked_names
+          .map((name) => `<li>${escapeHtml(name)}</li>`)
+          .join('');
+        els.drawStatusMessage.innerHTML =
+          `${escapeHtml(heading)}<ul class="blocked-names-list">${items}</ul>`;
+      } else {
+        els.drawStatusMessage.textContent =
+          lockStatus.reason || 'Waiting for enough participants to draw Secret Santas.';
+      }
+      els.drawBtn.disabled = true;
+      els.drawHint.textContent = 'Only you (the room admin) can draw Secret Santas.';
+    }
   } else {
-    els.readinessMessage.textContent = readiness.reason || 'Waiting for participants...';
-    els.drawBtn.textContent = '🎁 DRAW MY SECRET SANTA!';
+    els.drawBtn.hidden = true;
     els.drawBtn.disabled = true;
-    els.drawHint.textContent =
-      'Every participant must either designate a partner or confirm Solo before the draw.';
+    if (participants.length === 0) {
+      els.drawStatusMessage.textContent = 'No participants yet.';
+      els.drawHint.textContent = 'Once everyone signs up, the room admin can draw Secret Santas here.';
+    } else {
+      els.drawStatusMessage.textContent = `Waiting for ${adminLabel} to draw.`;
+      els.drawHint.textContent = me
+        ? 'Once Secret Santas are drawn, come back here to reveal your match and their wishlist.'
+        : 'Sign up while signups are open, or log in.';
+    }
   }
 
-  // Participants Roster
+  // Participants Roster (wishlists are intentionally NOT shown here — they stay private!)
   els.participantCount.textContent = String(participants.length);
+  const myExcludedIds = me?.excluded_ids || [];
+  if (me && room.status === 'open') {
+    els.rosterExclusionHint.innerHTML =
+      `<span class="roster-hint-line">Click ${emojiIconHtml('🚫', 'Exclude', 'EXCL')} next to anyone you don't want to draw (family and/or partners).</span>` +
+      `<span class="roster-hint-line"><strong>Exclusions used: ${myExcludedIds.length} / ${state.maxExclusions}</strong></span>`;
+    els.rosterExclusionHint.hidden = false;
+  } else {
+    els.rosterExclusionHint.hidden = true;
+  }
+
   els.participantsList.innerHTML = '';
 
   for (const p of participants) {
@@ -472,33 +511,235 @@ function renderRoom() {
     const li = document.createElement('li');
     li.className = `participant-item ${me && me.id === p.id ? 'is-me' : ''}`;
 
-    let partnerBadge = '<span class="pill pill-sm">⏳ Needs Partner/Solo</span>';
-    if (p.partner_id) {
-      partnerBadge = `<span class="pill pill-sm">💑 Partner: ${escapeHtml(
-        getParticipantName(p.partner_id)
-      )}</span>`;
-    } else if (p.solo_confirmed) {
-      partnerBadge = '<span class="pill pill-sm">🧍 Solo</span>';
-    }
+    const adminBadge = p.is_admin
+      ? '<span class="pill pill-sm pill-admin">Admin</span>'
+      : '';
 
-    const wishlistHtml = p.wishlist
-      ? `<p class="wishlist-preview">🎁 <strong>Wishlist:</strong> ${escapeHtml(p.wishlist)}</p>`
-      : `<p class="wishlist-preview muted"><em>No wishlist entered yet.</em></p>`;
+    const isExcludedWithMe = Boolean(me && room.status === 'open' && myExcludedIds.includes(p.id));
+    const excludedBadge = isExcludedWithMe
+      ? '<span class="pill pill-sm pill-drawn">Excluded</span>'
+      : '';
+
+    const isInspected = Boolean(
+      me?.is_admin && room.status === 'open' && state.inspectedParticipantId === p.id
+    );
+
+    const youBadge = me && me.id === p.id ? '<span class="pill pill-sm pill-open">YOU</span>' : '';
+    const tagsHtml = `${youBadge}${adminBadge}${excludedBadge}`;
 
     li.innerHTML = `
-      ${avatarHtml(char)}
+      ${avatarHtml(char, p.name)}
       <div class="participant-meta">
         <div class="participant-name-row">
           <strong>${escapeHtml(p.name)}</strong>
-          ${me && me.id === p.id ? '<span class="pill pill-sm pill-open">YOU</span>' : ''}
-          ${partnerBadge}
         </div>
-        <div class="small muted">${char.badge} ${escapeHtml(char.name)}</div>
-        ${wishlistHtml}
+        ${tagsHtml ? `<div class="participant-tags">${tagsHtml}</div>` : ''}
       </div>
     `;
+
+    if (isInspected) {
+      const metaEl = li.querySelector('.participant-meta');
+      const detail = document.createElement('div');
+      detail.className = 'participant-exclusions-detail';
+      const excludedPeople = (p.excluded_ids || [])
+        .map((id) => participants.find((other) => other.id === id))
+        .filter(Boolean);
+
+      if (excludedPeople.length === 0) {
+        detail.classList.add('muted');
+        detail.textContent = 'No exclusions set.';
+      } else {
+        const label = document.createElement('span');
+        label.className = 'exclusions-detail-label';
+        label.textContent = `Excluded:`;
+        detail.appendChild(label);
+
+        const chips = document.createElement('div');
+        chips.className = 'exclusion-chips';
+        for (const target of excludedPeople) {
+          const chip = document.createElement('span');
+          chip.className = 'exclusion-chip';
+
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = target.name;
+          chip.appendChild(nameSpan);
+
+          const removeBtn = document.createElement('button');
+          removeBtn.type = 'button';
+          removeBtn.className = 'exclusion-chip-remove';
+          removeBtn.title = `Remove ${p.name}'s exclusion of ${target.name}`;
+          removeBtn.setAttribute('aria-label', `Remove ${p.name}'s exclusion of ${target.name}`);
+          removeBtn.textContent = '✕';
+          removeBtn.addEventListener('click', () => handleAdminRemoveExclusion(p, target));
+          chip.appendChild(removeBtn);
+
+          chips.appendChild(chip);
+        }
+        detail.appendChild(chips);
+      }
+      metaEl.appendChild(detail);
+    }
+
+    // Per-participant action buttons (exclusion toggle when open; admin PIN reset & delete)
+    if (me && p.id !== me.id) {
+      const actions = document.createElement('div');
+      actions.className = 'participant-actions';
+
+      if (room.status === 'open') {
+        const excludeBtn = document.createElement('button');
+        excludeBtn.type = 'button';
+        excludeBtn.className = `btn-icon ${isExcludedWithMe ? 'btn-icon--excluded' : ''}`;
+        excludeBtn.setAttribute('aria-pressed', String(isExcludedWithMe));
+
+        const myAtLimit = !isExcludedWithMe && myExcludedIds.length >= state.maxExclusions;
+
+        if (isExcludedWithMe) {
+          excludeBtn.title = `Remove exclusion for ${p.name}`;
+          excludeBtn.setAttribute('aria-label', `Remove exclusion for ${p.name}`);
+        } else if (myAtLimit) {
+          excludeBtn.disabled = true;
+          excludeBtn.title = `You've reached the max of ${state.maxExclusions} exclusions`;
+          excludeBtn.setAttribute('aria-label', `Exclude limit reached`);
+        } else {
+          excludeBtn.title = `Exclude ${p.name} (you won't draw them)`;
+          excludeBtn.setAttribute('aria-label', `Exclude ${p.name}`);
+        }
+
+        excludeBtn.innerHTML = emojiIconHtml('🚫', 'Exclude', 'EXCL', 'emoji-icon--inline');
+        excludeBtn.addEventListener('click', () => handleToggleExclusion(p, isExcludedWithMe));
+        actions.appendChild(excludeBtn);
+      }
+
+      if (me.is_admin) {
+        if (room.status === 'open') {
+          const inspectBtn = document.createElement('button');
+          inspectBtn.type = 'button';
+          inspectBtn.className = `btn-icon ${isInspected ? 'btn-icon--active' : ''}`;
+          inspectBtn.setAttribute('aria-pressed', String(isInspected));
+          inspectBtn.title = `View who ${p.name} has excluded`;
+          inspectBtn.setAttribute('aria-label', `View who ${p.name} has excluded`);
+          inspectBtn.innerHTML = emojiIconHtml('🔍', 'View exclusions', 'VIEW', 'emoji-icon--inline');
+          inspectBtn.addEventListener('click', () => {
+            state.inspectedParticipantId = isInspected ? null : p.id;
+            renderRoom();
+          });
+          actions.appendChild(inspectBtn);
+        }
+
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'btn-icon';
+        resetBtn.title = `Copy one-time PIN reset link for ${p.name}`;
+        resetBtn.setAttribute('aria-label', `Copy one-time PIN reset link for ${p.name}`);
+        resetBtn.innerHTML = emojiIconHtml('🔑', 'Reset PIN', 'PIN', 'emoji-icon--inline');
+        resetBtn.addEventListener('click', () => handleCreateResetLink(p));
+        actions.appendChild(resetBtn);
+
+        if (room.status === 'open') {
+          const deleteBtn = document.createElement('button');
+          deleteBtn.type = 'button';
+          deleteBtn.className = 'btn-icon btn-icon--danger';
+          deleteBtn.title = `Remove ${p.name}`;
+          deleteBtn.setAttribute('aria-label', `Remove ${p.name}`);
+          deleteBtn.innerHTML = emojiIconHtml('🗑️', 'Remove', 'DEL', 'emoji-icon--inline');
+          deleteBtn.addEventListener('click', () => handleDeleteParticipant(p));
+          actions.appendChild(deleteBtn);
+        }
+      }
+
+      if (actions.childElementCount > 0) {
+        li.appendChild(actions);
+      }
+    }
+
     els.participantsList.appendChild(li);
   }
+}
+
+async function handleToggleExclusion(participant, currentlyExcluded) {
+  try {
+    await api(`/api/rooms/${state.room.code}/exclusions/${participant.id}`, {
+      method: currentlyExcluded ? 'DELETE' : 'POST'
+    });
+    await loadRoom(state.room.code);
+    showToast(
+      currentlyExcluded
+        ? `Removed exclusion for ${participant.name}.`
+        : `Excluded ${participant.name} — you won't draw them.`,
+      'success'
+    );
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function handleAdminRemoveExclusion(participant, excludedTarget) {
+  try {
+    await api(
+      `/api/rooms/${state.room.code}/participants/${participant.id}/exclusions/${excludedTarget.id}`,
+      { method: 'DELETE' }
+    );
+    await loadRoom(state.room.code);
+    showToast(`Removed ${participant.name}'s exclusion of ${excludedTarget.name}.`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function handleDeleteParticipant(participant) {
+  const confirmed = window.confirm(
+    `Remove ${participant.name} from this Secret Santa room? This cannot be undone.`
+  );
+  if (!confirmed) return;
+  try {
+    await api(`/api/rooms/${state.room.code}/participants/${participant.id}`, {
+      method: 'DELETE'
+    });
+    await loadRoom(state.room.code);
+    showToast(`Removed ${participant.name} from the room.`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function handleCreateResetLink(participant) {
+  try {
+    const data = await api(
+      `/api/rooms/${state.room.code}/participants/${participant.id}/reset-link`,
+      { method: 'POST' }
+    );
+    const resetUrl = new URL(window.location.href);
+    resetUrl.searchParams.set('room', state.room.code);
+    resetUrl.searchParams.set('reset', data.token);
+    const link = resetUrl.toString();
+
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (copied) {
+      showToast(
+        `One-time PIN reset link for ${participant.name} copied to clipboard! (Valid 24h)`,
+        'success'
+      );
+    } else {
+      window.prompt(`Copy this one-time PIN reset link for ${participant.name} (valid 24h):`, link);
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function clearResetParamFromUrl() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('reset');
+  window.history.replaceState({}, '', url.toString());
 }
 
 function escapeHtml(str) {
@@ -518,26 +759,28 @@ function switchAuthTab(tab) {
   els.tabLogin.setAttribute('aria-selected', String(!isSignup));
   els.signupForm.hidden = !isSignup;
   els.loginForm.hidden = isSignup;
+  if (!isSignup) {
+    renderLoginParticipantList();
+  }
 }
 
 async function loadRoom(code) {
   const cleanCode = code.trim().toUpperCase();
+  const saved = getSavedSession(cleanCode);
+  state.token = saved?.token || null;
+
   const data = await api(`/api/rooms/${encodeURIComponent(cleanCode)}`);
   state.room = data.room;
   state.participants = data.participants;
-  state.readiness = data.readiness;
+  state.lockStatus = data.lock_status || { can_lock: false, reason: '' };
+  state.maxExclusions = data.max_exclusions ?? 3;
 
-  const saved = getSavedSession(cleanCode);
-  if (saved?.token) {
-    state.token = saved.token;
-    state.me = state.participants.find((p) => p.id === saved.participantId) || null;
-    if (!state.me) {
-      state.token = null;
-      clearSession(cleanCode);
-    }
+  if (data.me) {
+    state.me = data.me;
   } else {
     state.token = null;
     state.me = null;
+    if (saved) clearSession(cleanCode);
   }
 
   const url = new URL(window.location.href);
@@ -547,14 +790,33 @@ async function loadRoom(code) {
   renderRoom();
 }
 
+let currentRevealedRecipient = null;
+
+function updateNudgeButton(recipient) {
+  const hasWishlist = Boolean((recipient?.wishlist || '').trim());
+  if (!recipient || hasWishlist) {
+    els.nudgeWishlistBtn.hidden = true;
+    return;
+  }
+  els.nudgeWishlistBtn.hidden = false;
+  if (recipient.wishlist_nudged_at) {
+    els.nudgeWishlistBtn.disabled = true;
+    els.nudgeWishlistBtn.textContent = 'Nudged! Reminder shown on their profile';
+  } else {
+    els.nudgeWishlistBtn.disabled = false;
+    els.nudgeWishlistBtn.textContent = `Nudge ${recipient.name} to Add a Wishlist`;
+  }
+}
+
 function showRevealModal(recipient) {
+  currentRevealedRecipient = recipient;
   const char = state.characterMap[recipient.character_id] || state.characters[0];
-  els.revealAvatar.innerHTML = avatarHtml(char);
+  els.revealAvatar.innerHTML = avatarHtml(char, recipient.name);
   els.revealName.textContent = recipient.name;
-  els.revealCharacter.textContent = `${char.badge} ${char.name}`;
   els.revealWishlist.textContent = recipient.wishlist
     ? recipient.wishlist
-    : 'No wishlist provided — surprise them with something unforgettable!';
+    : 'No wishlist provided yet — nudge them or surprise them!';
+  updateNudgeButton(recipient);
 
   els.revealDialog.showModal();
 }
@@ -570,11 +832,13 @@ els.createRoomForm.addEventListener('submit', async (e) => {
       method: 'POST',
       body: JSON.stringify({
         name: els.createRoomName.value,
+        code: els.createRoomCode.value,
         budget: els.createRoomBudget.value
       })
     });
+    els.createRoomForm.reset();
     await loadRoom(room.code);
-    showToast(`Room ${room.code} created! Share the invite link with your group.`, 'success');
+    showToast(`Room ${room.code} created! Sign up first to become the room admin.`, 'success');
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -590,11 +854,14 @@ els.joinRoomForm.addEventListener('submit', async (e) => {
 });
 
 els.copyInviteBtn.addEventListener('click', async () => {
+  if (!state.room) return;
+  const inviteUrl = new URL(window.location.origin + window.location.pathname);
+  inviteUrl.searchParams.set('room', state.room.code);
   try {
-    await navigator.clipboard.writeText(window.location.href);
+    await navigator.clipboard.writeText(inviteUrl.toString());
     showToast('Invite link copied to clipboard! Send it to the group chat.', 'success');
   } catch {
-    showToast(`Share this room code: ${state.room?.code}`, 'info');
+    showToast(`Share this room code: ${state.room.code}`, 'info');
   }
 });
 
@@ -613,56 +880,37 @@ els.leaveRoomBtn.addEventListener('click', () => {
   state.participants = [];
   state.me = null;
   state.token = null;
+  state.selectedLoginParticipantId = null;
+  state.inspectedParticipantId = null;
+  state.pendingReset = null;
+  currentRevealedRecipient = null;
   const url = new URL(window.location.href);
   url.searchParams.delete('room');
+  url.searchParams.delete('reset');
   window.history.replaceState({}, '', url.toString());
+  els.roomBanner.hidden = true;
   els.roomView.hidden = true;
+  els.roomFooter.hidden = true;
   els.landingView.hidden = false;
-});
-
-els.signupPartner.addEventListener('change', () => {
-  if (els.signupPartner.value) {
-    els.signupSolo.checked = false;
-  }
-});
-
-els.signupSolo.addEventListener('change', () => {
-  if (els.signupSolo.checked) {
-    els.signupPartner.value = '';
-  }
-});
-
-els.mePartnerSelect.addEventListener('change', () => {
-  if (els.mePartnerSelect.value) {
-    els.meSoloCheckbox.checked = false;
-  }
-});
-
-els.meSoloCheckbox.addEventListener('change', () => {
-  if (els.meSoloCheckbox.checked) {
-    els.mePartnerSelect.value = '';
-  }
 });
 
 els.signupForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    const partnerVal = els.signupPartner.value;
     const data = await api(`/api/rooms/${state.room.code}/join`, {
       method: 'POST',
       body: JSON.stringify({
         name: els.signupName.value,
         pin: els.signupPin.value,
         character_id: state.selectedSignupChar,
-        wishlist: els.signupWishlist.value,
-        partner_id: partnerVal ? Number(partnerVal) : null,
-        solo_confirmed: els.signupSolo.checked
+        wishlist: els.signupWishlist.value
       })
     });
     saveSession(state.room.code, data.participant.id, data.token);
     els.signupForm.reset();
     await loadRoom(state.room.code);
-    showToast(`Welcome, ${data.participant.name}!`, 'success');
+    const adminNote = data.participant.is_admin ? ' You are the room admin!' : '';
+    showToast(`Welcome, ${data.participant.name}!${adminNote}`, 'success');
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -670,21 +918,55 @@ els.signupForm.addEventListener('submit', async (e) => {
 
 els.loginForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (!state.selectedLoginParticipantId) {
+    showToast('Please select your name from the list first.', 'error');
+    return;
+  }
   try {
     const data = await api(`/api/rooms/${state.room.code}/login`, {
       method: 'POST',
       body: JSON.stringify({
-        name: els.loginName.value,
+        participant_id: state.selectedLoginParticipantId,
         pin: els.loginPin.value
       })
     });
     saveSession(state.room.code, data.participant.id, data.token);
     els.loginForm.reset();
+    state.selectedLoginParticipantId = null;
     await loadRoom(state.room.code);
     showToast(`Logged in as ${data.participant.name}!`, 'success');
   } catch (err) {
     showToast(err.message, 'error');
   }
+});
+
+els.resetPinForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.room || !state.pendingReset) return;
+  try {
+    const data = await api(`/api/rooms/${state.room.code}/reset-pin`, {
+      method: 'POST',
+      body: JSON.stringify({
+        token: state.pendingReset.token,
+        pin: els.resetPinInput.value
+      })
+    });
+    saveSession(state.room.code, data.participant.id, data.token);
+    state.pendingReset = null;
+    els.resetPinForm.reset();
+    clearResetParamFromUrl();
+    await loadRoom(state.room.code);
+    showToast(`PIN updated! You are now logged in as ${data.participant.name}.`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
+
+els.cancelResetPinBtn.addEventListener('click', () => {
+  state.pendingReset = null;
+  els.resetPinForm.reset();
+  clearResetParamFromUrl();
+  renderRoom();
 });
 
 els.logoutBtn.addEventListener('click', () => {
@@ -693,26 +975,22 @@ els.logoutBtn.addEventListener('click', () => {
   }
   state.me = null;
   state.token = null;
+  state.inspectedParticipantId = null;
+  currentRevealedRecipient = null;
   renderRoom();
 });
 
 els.updateProfileForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    const payload = {
-      character_id: state.selectedMeChar,
-      wishlist: els.meWishlist.value
-    };
-    if (state.room.status === 'open') {
-      payload.partner_id = els.mePartnerSelect.value ? Number(els.mePartnerSelect.value) : null;
-      payload.solo_confirmed = els.meSoloCheckbox.checked;
-    }
     await api(`/api/rooms/${state.room.code}/me`, {
       method: 'PATCH',
-      body: JSON.stringify(payload)
+      body: JSON.stringify({
+        wishlist: els.meWishlist.value
+      })
     });
     await loadRoom(state.room.code);
-    showToast('Profile & partner settings saved!', 'success');
+    showToast('Wishlist saved!', 'success');
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -720,12 +998,38 @@ els.updateProfileForm.addEventListener('submit', async (e) => {
 
 els.drawBtn.addEventListener('click', async () => {
   try {
-    const data = await api(`/api/rooms/${state.room.code}/draw`, {
-      method: 'POST'
-    });
+    let data;
+    if (state.room.status === 'drawn') {
+      data = await api(`/api/rooms/${state.room.code}/my-draw`, { method: 'GET' });
+    } else {
+      const confirmed = window.confirm(
+        `Draw Secret Santas for "${state.room.name}" (${state.participants.length} participants)? Signups and exclusion changes will be permanently closed.`
+      );
+      if (!confirmed) return;
+      data = await api(`/api/rooms/${state.room.code}/draw`, { method: 'POST' });
+    }
     await loadRoom(state.room.code);
-    showRevealModal(data.recipient);
+    if (data.recipient) {
+      showRevealModal(data.recipient);
+    }
   } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
+
+els.nudgeWishlistBtn.addEventListener('click', async () => {
+  if (!state.room || !currentRevealedRecipient) return;
+  els.nudgeWishlistBtn.disabled = true;
+  try {
+    const data = await api(`/api/rooms/${state.room.code}/my-draw/nudge`, { method: 'POST' });
+    currentRevealedRecipient = {
+      ...currentRevealedRecipient,
+      wishlist_nudged_at: data.wishlist_nudged_at
+    };
+    updateNudgeButton(currentRevealedRecipient);
+    showToast(`Sent an anonymous wishlist nudge to ${currentRevealedRecipient.name}!`, 'success');
+  } catch (err) {
+    els.nudgeWishlistBtn.disabled = false;
     showToast(err.message, 'error');
   }
 });
@@ -739,34 +1043,45 @@ els.revealDialog.addEventListener('click', (e) => {
 });
 
 async function init() {
-  els.jingleToggleBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    jinglePlayer.toggle();
-  });
-
-  // Start light jingle on first user interaction unless explicitly turned off
-  const autoStartOnFirstGesture = () => {
-    if (localStorage.getItem(JINGLE_PREF_KEY) !== 'off' && !jinglePlayer.playing) {
-      jinglePlayer.start();
-    }
-    window.removeEventListener('pointerdown', autoStartOnFirstGesture);
-  };
-  window.addEventListener('pointerdown', autoStartOnFirstGesture, { once: true });
+  upgradeStaticEmojiIcons();
+  updateThemeToggle();
+  els.themeToggleBtn?.addEventListener('click', toggleTheme);
+  darkMediaQuery.addEventListener('change', updateThemeToggle);
 
   try {
-    const { characters, text, voiceLang } = await api('/api/config');
+    const { characters, text, allowNewRooms } = await api('/api/config');
     applySiteText(text);
-    state.voiceLang = voiceLang || 'en-US';
+    if (allowNewRooms === false && els.createRoomCard) {
+      els.createRoomDisabledNotice.hidden = false;
+      for (const field of els.createRoomForm.querySelectorAll('.field')) {
+        field.hidden = true;
+      }
+      for (const control of els.createRoomForm.querySelectorAll('input, button, select, textarea')) {
+        control.disabled = true;
+      }
+    }
     state.characters = characters;
     state.selectedSignupChar = characters[0]?.id ?? null;
-    state.selectedMeChar = characters[0]?.id ?? null;
     state.characterMap = Object.fromEntries(characters.map((c) => [c.id, c]));
-    renderCastMarquee();
 
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
+    const resetParam = params.get('reset');
     if (roomParam) {
       await loadRoom(roomParam);
+      if (resetParam) {
+        try {
+          const check = await api(
+            `/api/rooms/${encodeURIComponent(state.room.code)}/reset-pin?token=${encodeURIComponent(resetParam)}`
+          );
+          state.pendingReset = { token: resetParam, participant: check.participant };
+          renderRoom();
+          els.resetPinInput.focus();
+        } catch (err) {
+          clearResetParamFromUrl();
+          showToast(err.message, 'error');
+        }
+      }
     }
   } catch (err) {
     showToast(err.message, 'error');

@@ -1,5 +1,10 @@
 node_modules/
-.wrangler/
-.local-santa.db*
+data/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
 .DS_Store
 .env
+.env.*
+!.env.example

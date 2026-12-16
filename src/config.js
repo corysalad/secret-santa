@@ -1,48 +1,63 @@
-// Resolves The Active Character Pack And Site Text. Precedence (Lowest To Highest):
-// DEFAULT_TEXT, Then The Pack's text, Then santa.config.js text, Then Env Vars (CHARACTER_PACK, SITE_NAME).
+// Resolves site text and icons. Precedence (lowest to highest):
+// DEFAULT_TEXT, then santa.config.js text (loaded from .env), then runtime env overrides.
 import userConfig from '../santa.config.js';
-import { PACKS } from '../characters/index.js';
+import { ICONS, ICON_MAP } from './icons.js';
 
 export const DEFAULT_TEXT = {
   siteName: 'Secret Santa',
-  heroBadge: '🎄 HOLIDAY EDITION 🎄',
   revealKicker: '🎄 THE ELVES HAVE SPOKEN! 🎄',
-  revealDone: '🤫 Got It! (Keep It Secret)',
+  revealDone: 'Got It! (Keep It Secret)',
   wrongPin: 'Wrong secret PIN! Santa is watching.',
   groupNamePlaceholder: 'e.g. Family Christmas 2026',
   budgetPlaceholder: 'e.g. $25',
   roomCodePlaceholder: 'e.g. SNOW42',
   yourNamePlaceholder: 'e.g. Alex',
-  createButton: '🎄 Create Room & Get Invite Link',
-  joinButton: '🎟️ Join Room',
-  signupButton: '🎁 Join Secret Santa',
-  loginButton: '🔑 Log In to My Profile'
+  createButton: 'Create Room & Get Invite Link',
+  joinButton: 'Join Room',
+  signupButton: 'Join Secret Santa',
+  loginButton: 'Log In to My Profile'
 };
 
-const DEFAULT_ROOM_CODE_WORDS = ['SNOW', 'GIFT', 'ELF', 'STAR'];
+const ENV_TEXT_KEYS = {
+  SITE_NAME: 'siteName',
+  REVEAL_KICKER: 'revealKicker',
+  REVEAL_DONE: 'revealDone',
+  WRONG_PIN: 'wrongPin',
+  GROUP_NAME_PLACEHOLDER: 'groupNamePlaceholder',
+  BUDGET_PLACEHOLDER: 'budgetPlaceholder',
+  ROOM_CODE_PLACEHOLDER: 'roomCodePlaceholder',
+  YOUR_NAME_PLACEHOLDER: 'yourNamePlaceholder',
+  CREATE_BUTTON: 'createButton',
+  JOIN_BUTTON: 'joinButton',
+  SIGNUP_BUTTON: 'signupButton',
+  LOGIN_BUTTON: 'loginButton'
+};
+
+export const ROOM_CODE_WORDS = ['SNOW', 'COCOA', 'ELF', 'SLEIGH', 'GIFT', 'MERRY', 'JOLLY', 'STAR'];
 
 const cache = new Map();
 
-export function getPack(env = {}) {
-  const key = `${env.CHARACTER_PACK || ''}|${env.SITE_NAME || ''}`;
-  if (cache.has(key)) return cache.get(key);
-
-  const packId = env.CHARACTER_PACK || userConfig.pack || 'starter';
-  const pack = PACKS[packId];
-  if (!pack) {
-    throw new Error(`Unknown character pack "${packId}". Known packs: ${Object.keys(PACKS).join(', ')}.`);
+export function getSiteConfig(env = {}) {
+  const overrides = {};
+  for (const [envKey, textKey] of Object.entries(ENV_TEXT_KEYS)) {
+    const value = env[envKey];
+    if (typeof value === 'string' && value.trim() !== '') {
+      overrides[textKey] = value.trim();
+    }
   }
 
-  const text = { ...DEFAULT_TEXT, ...(pack.text || {}), ...(userConfig.text || {}) };
-  if (env.SITE_NAME) text.siteName = env.SITE_NAME;
+  const key = JSON.stringify(overrides);
+  if (cache.has(key)) return cache.get(key);
 
   const resolved = {
-    id: packId,
-    characters: pack.characters,
-    characterMap: Object.fromEntries(pack.characters.map((c) => [c.id, c])),
-    roomCodeWords: pack.roomCodeWords?.length ? pack.roomCodeWords : DEFAULT_ROOM_CODE_WORDS,
-    voiceLang: pack.voiceLang || 'en-US',
-    text
+    icons: ICONS,
+    iconMap: ICON_MAP,
+    roomCodeWords: ROOM_CODE_WORDS,
+    text: {
+      ...DEFAULT_TEXT,
+      ...(userConfig.text || {}),
+      ...overrides
+    }
   };
   cache.set(key, resolved);
   return resolved;

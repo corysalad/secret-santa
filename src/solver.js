@@ -30,13 +30,102 @@ export function buildExclusions(participants) {
 
   for (const p of participants) {
     if (p.partner_id != null && excluded.has(p.partner_id)) {
-      // Partner cannot draw p, and p cannot draw partner
+      // Legacy partner_id support: partner cannot draw p, and p cannot draw partner
       excluded.get(p.partner_id).add(p.id);
       excluded.get(p.id).add(p.partner_id);
+    }
+    if (Array.isArray(p.excluded_ids)) {
+      for (const exId of p.excluded_ids) {
+        if (exId != null && excluded.has(exId)) {
+          // 1-way exclusion: p will not draw exId
+          excluded.get(p.id).add(exId);
+        }
+      }
     }
   }
 
   return excluded;
+}
+
+/**
+ * Finds a minimal subset of participants whose combined allowed recipients are
+ * smaller than the subset itself (Hall's Marriage Theorem witness).
+ * These are the exact participants causing an impossible draw.
+ */
+function findHallBottleneck(participants, excluded) {
+  const n = participants.length;
+  const ids = participants.map((p) => p.id);
+  const adj = ids.map((giverId) => {
+    const excl = excluded.get(giverId);
+    const edges = [];
+    for (let j = 0; j < n; j++) {
+      if (!excl.has(ids[j])) edges.push(j);
+    }
+    return edges;
+  });
+
+  // Maximum bipartite matching via Kuhn's augmenting paths
+  const matchR = new Array(n).fill(-1);
+  const matchL = new Array(n).fill(-1);
+
+  function tryAugment(u, seen) {
+    for (const v of adj[u]) {
+      if (seen[v]) continue;
+      seen[v] = true;
+      if (matchR[v] === -1 || tryAugment(matchR[v], seen)) {
+        matchR[v] = u;
+        matchL[u] = v;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  for (let u = 0; u < n; u++) {
+    tryAugment(u, new Array(n).fill(false));
+  }
+
+  // Alternating BFS from all unmatched givers finds the exact Hall violator set S
+  const visitedL = new Array(n).fill(false);
+  const visitedR = new Array(n).fill(false);
+  const queue = [];
+
+  for (let u = 0; u < n; u++) {
+    if (matchL[u] === -1) {
+      visitedL[u] = true;
+      queue.push(u);
+    }
+  }
+
+  while (queue.length > 0) {
+    const u = queue.shift();
+    for (const v of adj[u]) {
+      if (visitedR[v]) continue;
+      visitedR[v] = true;
+      const nextU = matchR[v];
+      if (nextU !== -1 && !visitedL[nextU]) {
+        visitedL[nextU] = true;
+        queue.push(nextU);
+      }
+    }
+  }
+
+  // Return names of participants in the bottleneck who actually have exclusions
+  // (ordered by most exclusions first; falls back to all in visitedL if needed)
+  const inSet = participants
+    .map((p, idx) => ({
+      p,
+      idx,
+      exclCount: excluded.get(p.id).size - 1 // subtract self
+    }))
+    .filter(({ idx }) => visitedL[idx]);
+
+  const withExclusions = inSet.filter((x) => x.exclCount > 0);
+  const culprits = withExclusions.length > 0 ? withExclusions : inSet;
+
+  return culprits
+    .sort((a, b) => b.exclCount - a.exclCount || a.idx - b.idx)
+    .map(({ p }) => p.name || String(p.id));
 }
 
 /**
@@ -57,15 +146,24 @@ export function solveSecretSanta(participants, rng = Math.random) {
 
   // Build candidate lists per giver
   const candidates = new Map();
-  for (const giverId of allIds) {
-    const excl = excluded.get(giverId);
+  const blockedNames = [];
+  for (const p of participants) {
+    const excl = excluded.get(p.id);
     const allowed = allIds.filter((id) => !excl.has(id));
     if (allowed.length === 0) {
-      throw new Error(
-        'Impossible constraints: at least one participant has no valid people they can draw.'
-      );
+      blockedNames.push(p.name || String(p.id));
+    } else {
+      candidates.set(p.id, shuffle(allowed, rng));
     }
-    candidates.set(giverId, shuffle(allowed, rng));
+  }
+
+  if (blockedNames.length > 0) {
+    const list = blockedNames.map((n) => `• ${n}`).join('\n');
+    const err = new Error(
+      `Impossible constraints — no valid people left to draw for:\n${list}`
+    );
+    err.blockedNames = blockedNames;
+    throw err;
   }
 
   const assignment = new Map();
@@ -124,10 +222,63 @@ export function solveSecretSanta(participants, rng = Math.random) {
   }
 
   if (!backtrack(0)) {
+    const culpritNames = findHallBottleneck(participants, excluded);
+    if (culpritNames.length > 0) {
+      const list = culpritNames.map((n) => `• ${n}`).join('\n');
+      const err = new Error(
+        `Too many exclusions — not enough valid matches for this group (have someone below remove an exclusion, or add another participant):\n${list}`
+      );
+      err.blockedNames = culpritNames;
+      throw err;
+    }
     throw new Error(
-      'No valid Secret Santa draw exists with the current partner exclusions. Try adding another participant or adjusting partner pairings.'
+      'No valid Secret Santa draw exists with the current exclusions. Try adding another participant or removing some exclusions.'
     );
   }
 
   return assignment;
+}
+
+/**
+ * Independent post-draw integrity verifier.
+ * Guarantees 100% of participants give to exactly 1 valid person, receive from
+ * exactly 1 person, nobody draws themselves, and zero exclusions are violated.
+ *
+ * @param {Array<{id: number|string, assigned_to_id: number|string|null, excluded_ids?: Array<number|string>, partner_id?: number|string|null}>} participants
+ * @throws {Error} if any invariant is violated
+ */
+export function verifyDrawIntegrity(participants) {
+  if (!Array.isArray(participants) || participants.length < 3) {
+    throw new Error('Draw verification failed: need at least 3 participants.');
+  }
+
+  const excluded = buildExclusions(participants);
+  const validIds = new Set(participants.map((p) => p.id));
+  const seenReceivers = new Set();
+
+  for (const p of participants) {
+    const targetId = p.assigned_to_id;
+    if (targetId == null) {
+      throw new Error(`Draw verification failed: participant ${p.id} has no assigned recipient.`);
+    }
+    if (!validIds.has(targetId)) {
+      throw new Error(`Draw verification failed: participant ${p.id} assigned to unknown recipient ${targetId}.`);
+    }
+    if (targetId === p.id) {
+      throw new Error(`Draw verification failed: participant ${p.id} was assigned to themselves.`);
+    }
+    if (excluded.get(p.id)?.has(targetId)) {
+      throw new Error(`Draw verification failed: participant ${p.id} violated exclusion for ${targetId}.`);
+    }
+    if (seenReceivers.has(targetId)) {
+      throw new Error(`Draw verification failed: recipient ${targetId} was assigned more than once.`);
+    }
+    seenReceivers.add(targetId);
+  }
+
+  if (seenReceivers.size !== participants.length) {
+    throw new Error('Draw verification failed: not every participant was assigned a Secret Santa.');
+  }
+
+  return true;
 }
